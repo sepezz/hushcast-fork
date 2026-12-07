@@ -181,7 +181,9 @@ def test_email_endpoint_auth_origin_and_rate_limit(tmp_path, monkeypatch):
     monkeypatch.setenv("HUSHCAST_AUTH", "enabled")
     get_config.cache_clear()
     settings_store.invalidate_cache()
-    monkeypatch.setattr(settings_api, "_last_test_email", 0.0)
+    now = 5.0
+    monkeypatch.setattr(settings_api, "monotonic", lambda: now)
+    monkeypatch.setattr(settings_api, "_last_test_email", None)
 
     async def fake_sender(*_):
         return True, "sent"
@@ -194,7 +196,10 @@ def test_email_endpoint_auth_origin_and_rate_limit(tmp_path, monkeypatch):
                     json={"username": "owner", "password": "correct horse battery"})
         first = client.post("/api/settings/test-email", headers={"Origin": "http://localhost:4874"})
         assert first.status_code == 200 and first.json() == {"ok": True, "message": "sent"}
+        now = 64.0
         assert client.post("/api/settings/test-email", headers={"Origin": "http://localhost:4874"}).status_code == 429
+        now = 65.0
+        assert client.post("/api/settings/test-email", headers={"Origin": "http://localhost:4874"}).status_code == 200
     get_config.cache_clear()
     settings_store.invalidate_cache()
 

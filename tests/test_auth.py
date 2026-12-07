@@ -27,7 +27,8 @@ def test_token_roundtrip(monkeypatch):
     account = AuthAccount(id=1, username="me", password_hash="hash", session_version=1)
     token = auth.issue_token(account)
     assert auth._token_parts(token)[:2] == (1, 1)
-    assert auth._token_parts(token[:-1] + "0") is None
+    replacement = "1" if token.endswith("0") else "0"
+    assert auth._token_parts(token[:-1] + replacement) is None
     assert auth._token_parts("not-a-token") is None
     monkeypatch.setattr(auth, "_signing_key", b"x" * 32)
     assert auth._token_parts(token) is None

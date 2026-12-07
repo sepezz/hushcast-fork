@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from time import monotonic
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -111,15 +112,15 @@ async def test_notifications(
 
 
 _test_email_lock = asyncio.Lock()
-_last_test_email = 0.0
+_last_test_email: float | None = None
 
 
 @router.post("/test-email")
 async def test_email(session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
     global _last_test_email
     async with _test_email_lock:
-        now = asyncio.get_running_loop().time()
-        if now - _last_test_email < 60:
+        now = monotonic()
+        if _last_test_email is not None and now - _last_test_email < 60:
             raise HTTPException(429, "test_email_rate_limited")
         _last_test_email = now
     settings = await settings_store.get_all(session)

@@ -1,0 +1,1 @@
+- Allow the first test email immediately after startup, then enforce the 60-second cooldown.
