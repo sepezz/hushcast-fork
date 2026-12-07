@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from email.utils import format_datetime
 from xml.etree import ElementTree as ET
 
+from ..episode_exclusions import matching_exclusion
 from ..models import Episode, Feed
 
 ITUNES_NS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
@@ -61,6 +62,8 @@ def build_feed_xml(
         sub(image, "link", feed.link or feed.source_url)
 
     for ep in episodes:
+        if matching_exclusion(ep.title, feed.excluded_title_phrases):
+            continue
         item = sub(channel, "item")
         sub(item, "title", ep.title)
         # Original GUID verbatim: keeps client listening history stable.

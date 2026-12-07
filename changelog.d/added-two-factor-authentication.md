@@ -1,0 +1,1 @@
+- Added optional authenticator-based two-factor login with one-time recovery codes and a Security section in Account settings.

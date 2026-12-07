@@ -37,8 +37,9 @@ export function GeneralPage() {
           <NumField draft={draft} set={set} k="max_kept_episodes" label="Max kept episodes"
             hint="Per podcast, expire processed audio beyond the newest N episodes. Combines with “Max kept days”. 0 = keep everything." />
           <NumField draft={draft} set={set} k="max_kept_days" label="Max kept days"
-            hint="Expire processed audio this many days after processing finished. An episode expires when it exceeds this or “Max kept episodes”, whichever hits first. 0 = keep everything." />
+            hint="Expire processed audio and retained transcript, log, and cues this many days after processing finished. Delivery does not shorten this period. 0 = keep everything." />
         </div>
+        <p>Completed downloads are recorded for diagnostics and do not shorten episode retention.</p>
         <NumField draft={draft} set={set} k="mp3_quality" label="MP3 quality"
           hint="libmp3lame VBR level 0-9 for the output audio, lower is better quality. 4 ≈ 165 kbps, 2 ≈ 190 kbps." />
       </Section>

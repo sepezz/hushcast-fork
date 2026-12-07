@@ -15,8 +15,9 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import __version__, auth, logbuffer, loglevel
+from .. import __version__, auth, logbuffer, loglevel, settings_store
 from ..config import AppConfig, get_config
+from ..detection import gemini_quota
 from ..models import Episode, Feed, LlmCall, Segment, TranscriptionCall
 from ..pipeline import state
 from ..pipeline.scheduler import CLEANUP_JOB_ID, POLL_JOB_ID, scheduler
@@ -137,8 +138,29 @@ async def status(session: AsyncSession = Depends(get_session)) -> dict:
         "queue_depth": worker.queue.qsize(),
         "active": [{"episode_id": eid, "step": step} for eid, step in worker.active.items()],
         "episode_counts": counts,
-        "processing": sum(counts.get(s, 0) for s in state.ACTIVE | {state.QUEUED}),
+        "processing": sum(counts.get(s, 0) for s in state.ACTIVE | {state.QUEUED, state.WAITING_QUOTA}),
         "alert_count": len(await _alerts(session, get_config())),
+    }
+
+
+@router.get("/gemini-quota")
+async def gemini_quota_status(session: AsyncSession = Depends(get_session)) -> dict:
+    settings = await settings_store.get_all(session)
+    current = await gemini_quota.status(settings)
+    return {
+        "enabled": bool(settings["gemini_quota_enabled"]),
+        "minute_used": current.minute_used,
+        "minute_limit": current.minute_limit,
+        "day_used": current.day_used,
+        "day_limit": current.day_limit,
+        "next_daily_reset": current.next_day_reset.isoformat(),
+        "next_request_at": current.ready_at.isoformat() if current.reason else None,
+        "waiting_reason": current.reason,
+        "waiting_episodes": (
+            await session.execute(select(func.count()).select_from(Episode).where(
+                Episode.status == state.WAITING_QUOTA
+            ))
+        ).scalar_one(),
     }
 
 

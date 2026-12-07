@@ -1,8 +1,9 @@
+import { DownloadButton, StatusLabel, LoadingState, ActionButton, Input, TextArea, SelectInput } from "../components/ui";
+import { Button, Paper, Table, TableHead, TableBody, TableRow, TableCell, TablePagination, MenuItem, Alert } from "@mui/material";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   ArrowLeftIcon,
-  CaretLeftIcon,
   CaretRightIcon,
   DownloadSimpleIcon,
   MicrophoneIcon,
@@ -24,6 +25,7 @@ import { StatusChip } from "../components/StatusChip";
 import { formatDate, formatDateTime, formatDuration, stripHtml } from "../format";
 
 function episodeAction(ep: EpisodeOut): { label: string; run: () => Promise<{ ok: boolean }> } | null {
+  if (ep.excluded_by) return null;
   switch (ep.status) {
     case "skipped":
     case "discovered":
@@ -32,7 +34,7 @@ function episodeAction(ep: EpisodeOut): { label: string; run: () => Promise<{ ok
     case "failed":
       return { label: "Retry", run: () => api.retryEpisode(ep.id) };
     case "processed":
-      return { label: "Re-detect ads", run: () => api.reprocessEpisode(ep.id, "detect") };
+      return { label: "Reprocess", run: () => api.reprocessEpisode(ep.id, "detect") };
     default:
       return null;
   }
@@ -42,6 +44,7 @@ function FeedSettingsPanel({ feed, onSaved }: { feed: FeedOut; onSaved: (f: Feed
   const [open, setOpen] = useState(false);
   const [enabled, setEnabled] = useState(feed.enabled);
   const [whitelisted, setWhitelisted] = useState(feed.whitelisted);
+  const [exclusions, setExclusions] = useState(feed.excluded_title_phrases ?? "");
   const [hints, setHints] = useState(feed.detection_hints ?? "");
   const [busy, setBusy] = useState(false);
   const { toastError, toastSuccess } = useToasts();
@@ -50,6 +53,7 @@ function FeedSettingsPanel({ feed, onSaved }: { feed: FeedOut; onSaved: (f: Feed
   useEffect(() => {
     setEnabled(feed.enabled);
     setWhitelisted(feed.whitelisted);
+    setExclusions(feed.excluded_title_phrases ?? "");
     setHints(feed.detection_hints ?? "");
   }, [feed]);
 
@@ -60,6 +64,7 @@ function FeedSettingsPanel({ feed, onSaved }: { feed: FeedOut; onSaved: (f: Feed
       const updated = await api.patchFeed(feed.id, {
         enabled,
         whitelisted,
+        excluded_title_phrases: exclusions,
         detection_hints: hints.trim() === "" ? null : hints,
       });
       onSaved(updated);
@@ -72,25 +77,35 @@ function FeedSettingsPanel({ feed, onSaved }: { feed: FeedOut; onSaved: (f: Feed
   };
 
   return (
-    <section className="panel collapsible">
-      <button className="panel-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+    <Paper component="section" variant="outlined" className="panel collapsible">
+      <ActionButton className="panel-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <span className={`caret${open ? " caret-open" : ""}`}><CaretRightIcon size={14} weight="bold" /></span> Feed settings
-      </button>
+      </ActionButton>
       {open && (
         <form className="panel-body form-stack" onSubmit={save}>
           <div className="form-row">
             <label className="field field-inline">
-              <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+              <Input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
               <span>Enabled (poll and process new episodes)</span>
             </label>
             <label className="field field-inline">
-              <input type="checkbox" checked={whitelisted} onChange={(e) => setWhitelisted(e.target.checked)} />
+              <Input type="checkbox" checked={whitelisted} onChange={(e) => setWhitelisted(e.target.checked)} />
               <span>Whitelisted (no ad removal)</span>
             </label>
           </div>
           <label className="field">
+            <span className="field-label">Exclude episode titles containing</span>
+            <TextArea rows={4} value={exclusions} onChange={(e) => setExclusions(e.target.value)}
+              placeholder={"The Sports Agents\nBonus episode\nTrailer"} />
+            <span className="field-hint">
+              One phrase per line. A match with any phrase excludes the episode, ignoring capitalisation.
+              Applies to existing and future episodes in this podcast. Matches are not processed or included
+              in your subscription feed. Remove a phrase to allow those episodes again.
+            </span>
+          </label>
+          <label className="field">
             <span className="field-label">Detection hints</span>
-            <textarea
+            <TextArea
               rows={3}
               value={hints}
               onChange={(e) => setHints(e.target.value)}
@@ -101,10 +116,10 @@ function FeedSettingsPanel({ feed, onSaved }: { feed: FeedOut; onSaved: (f: Feed
           {feed.learned_hints && (
             <label className="field">
               <span className="field-label">Learned hints (from your corrections)</span>
-              <textarea className="mono" rows={4} value={feed.learned_hints} readOnly />
+              <TextArea className="mono" rows={4} value={feed.learned_hints} readOnly />
               <span className="field-hint">
                 Distilled from corrections and applied alongside your hints. Update it via "Distill hints", or{" "}
-                <button
+                <ActionButton
                   type="button"
                   className="link-btn"
                   onClick={() => {
@@ -119,19 +134,19 @@ function FeedSettingsPanel({ feed, onSaved }: { feed: FeedOut; onSaved: (f: Feed
                   }}
                 >
                   clear it
-                </button>
+                </ActionButton>
                 .
               </span>
             </label>
           )}
           <div>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
+            <ActionButton type="submit" className="btn btn-primary" disabled={busy}>
               {busy ? "Saving…" : "Save"}
-            </button>
+            </ActionButton>
           </div>
         </form>
       )}
-    </section>
+    </Paper>
   );
 }
 
@@ -184,33 +199,34 @@ function DistillModal({
 
   return (
     <Modal title="Distill detection hints" onClose={onClose} wide>
-      {error && <div className="inline-error">{error}</div>}
-      {!proposal && !error && <div className="loading">Analyzing corrections with the LLM…</div>}
+      {error && <Alert severity="error">{error}</Alert>}
+      {!proposal && !error && <LoadingState>Analyzing corrections with the LLM…</LoadingState>}
       {proposal && (
         <div className="form-stack">
           <p className="field-hint">
-            Proposal from {proposal.corrections_used} correction(s). Edit freely, move lines between the two
-            scopes if the AI misjudged one. Nothing is saved until you accept.
+            Based on {proposal.corrections_used} correction{proposal.corrections_used === 1 ? "" : "s"}. Edit or move hints between scopes. Saved only when you accept.
           </p>
           <label className="field">
             <span className="field-label">This podcast only</span>
-            <textarea className="mono" rows={14} value={feedHints} onChange={(e) => setFeedHints(e.target.value)} />
+            <TextArea className="mono" minRows={2} maxRows={6} placeholder="No podcast-specific hints suggested."
+              value={feedHints} onChange={(e) => setFeedHints(e.target.value)} />
             <span className="field-hint">Replaces this feed's current learned hints.</span>
           </label>
           <label className="field">
             <span className="field-label">All podcasts (global)</span>
-            <textarea className="mono" rows={14} value={globalHints} onChange={(e) => setGlobalHints(e.target.value)} />
+            <TextArea className="mono" minRows={2} maxRows={6} placeholder="No global hints suggested."
+              value={globalHints} onChange={(e) => setGlobalHints(e.target.value)} />
             <span className="field-hint">
-              Show-independent patterns only. Applied to every feed. Podcast-specific guidance wins on conflict.
+              Applies to every podcast. Podcast-specific guidance takes priority.
             </span>
           </label>
           <div className="modal-actions">
-            <button className="btn" onClick={onClose} disabled={accepting}>
+            <ActionButton className="btn" onClick={onClose} disabled={accepting}>
               Discard
-            </button>
-            <button className="btn btn-primary" onClick={() => void accept()} disabled={accepting}>
+            </ActionButton>
+            <ActionButton className="btn btn-primary" onClick={() => void accept()} disabled={accepting}>
               {accepting ? "Applying…" : "Accept"}
-            </button>
+            </ActionButton>
           </div>
         </div>
       )}
@@ -251,7 +267,6 @@ export function PodcastDetailPage() {
 
   const feed = feedState.data;
   const episodes = episodesState.data;
-  const totalPages = episodes ? Math.max(1, Math.ceil(episodes.total / episodes.page_size)) : 1;
 
   const pollNow = async () => {
     try {
@@ -309,10 +324,10 @@ export function PodcastDetailPage() {
   if (feedState.error && !feed) {
     return (
       <div className="page">
-        <div className="inline-error">{feedState.error}</div>
-        <Link to="/" className="btn">
+        <Alert severity="error">{feedState.error}</Alert>
+        <Button component={Link} to="/" variant="outlined">
           <ArrowLeftIcon size={15} /> Back to podcasts
-        </Link>
+        </Button>
       </div>
     );
   }
@@ -324,7 +339,7 @@ export function PodcastDetailPage() {
       </Link>
 
       {!feed ? (
-        <div className="loading">Loading podcast…</div>
+        <LoadingState>Loading podcast…</LoadingState>
       ) : (
         <>
           <header className="detail-header">
@@ -339,10 +354,10 @@ export function PodcastDetailPage() {
                   {feed.processed_count}/{feed.episode_count} episodes processed
                 </span>
                 <span>Last polled: {formatDateTime(feed.last_polled_at)}</span>
-                {feed.whitelisted && <span className="chip chip-gray chip-tiny">whitelisted</span>}
-                {!feed.enabled && <span className="chip chip-dim chip-tiny">disabled</span>}
+                {feed.whitelisted && <StatusLabel className="chip chip-gray chip-tiny">whitelisted</StatusLabel>}
+                {!feed.enabled && <StatusLabel className="chip chip-dim chip-tiny">disabled</StatusLabel>}
               </div>
-              {feed.poll_error && <div className="inline-error">Poll error: {feed.poll_error}</div>}
+              {feed.poll_error && <Alert severity="error">Poll error: {feed.poll_error}</Alert>}
               <div className="detail-actions">
                 <CopyButton
                   text={feed.subscribe_url}
@@ -356,17 +371,17 @@ export function PodcastDetailPage() {
                       : undefined
                   }
                 />
-                <button className="btn" onClick={() => void pollNow()}>
+                <ActionButton className="btn" onClick={() => void pollNow()}>
                   Poll now
-                </button>
+                </ActionButton>
                 {feed.new_corrections > 0 && (
-                  <button className="btn" onClick={() => setDistillOpen(true)}>
+                  <ActionButton className="btn" onClick={() => setDistillOpen(true)}>
                     Distill hints ({feed.new_corrections})
-                  </button>
+                  </ActionButton>
                 )}
-                <button className="btn btn-danger-outline" onClick={() => setConfirmDelete(true)}>
+                <ActionButton className="btn btn-danger-outline" onClick={() => setConfirmDelete(true)}>
                   Delete
-                </button>
+                </ActionButton>
               </div>
             </div>
           </header>
@@ -384,27 +399,27 @@ export function PodcastDetailPage() {
             />
           )}
 
-          <section className="panel">
+          <Paper component="section" variant="outlined" className="panel">
             <div className="table-toolbar">
               <h2>Episodes</h2>
               <label className="field field-inline">
                 <span className="field-label">Status</span>
-                <select
-                  value={statusFilter}
+                <SelectInput
+                  aria-label="Episode status" value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
                 >
-                  <option value="">All</option>
+                  <MenuItem value="">All</MenuItem>
                   {ALL_STATUSES.map((s) => (
-                    <option key={s} value={s}>
+                    <MenuItem key={s} value={s}>
                       {s}
-                    </option>
+                    </MenuItem>
                   ))}
-                </select>
+                </SelectInput>
               </label>
             </div>
 
-            {episodesState.error && <div className="inline-error">{episodesState.error}</div>}
-            {episodesState.loading && !episodes && <div className="loading">Loading episodes…</div>}
+            {episodesState.error && <Alert severity="error">{episodesState.error}</Alert>}
+            {episodesState.loading && !episodes && <LoadingState>Loading episodes…</LoadingState>}
 
             {episodes && episodes.items.length === 0 && (
               <div className="empty-small">No episodes{statusFilter ? ` with status "${statusFilter}"` : ""}.</div>
@@ -412,38 +427,38 @@ export function PodcastDetailPage() {
 
             {episodes && episodes.items.length > 0 && (
               <div className="table-scroll">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Title</th>
-                      <th>Published</th>
-                      <th>Status</th>
-                      <th>Ads removed</th>
-                      <th>Updated</th>
-                      <th></th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                <Table className="data-table episode-table">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Title</TableCell>
+                      <TableCell>Published</TableCell>
+                      <TableCell>Status</TableCell>
+                      <TableCell>Ads removed</TableCell>
+                      <TableCell>Updated</TableCell>
+                      <TableCell></TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
                     {episodes.items.map((ep) => {
                       const action = episodeAction(ep);
                       return (
-                        <tr key={ep.id}>
-                          <td className="cell-title">
+                        <TableRow key={ep.id}>
+                          <TableCell className="cell-title">
                             <Link to={`/episodes/${ep.id}`}>{ep.title}</Link>
-                          </td>
-                          <td className="cell-nowrap">{formatDate(ep.published_at)}</td>
-                          <td>
-                            <StatusChip status={ep.status} />
-                          </td>
-                          <td className="cell-nowrap">
+                          </TableCell>
+                          <TableCell className="cell-nowrap">{formatDate(ep.published_at)}</TableCell>
+                          <TableCell>
+                            <StatusChip status={ep.status} excludedBy={ep.excluded_by} />
+                          </TableCell>
+                          <TableCell className="cell-nowrap">
                             {ep.ad_seconds_removed != null && ep.ad_seconds_removed > 0
                               ? formatDuration(ep.ad_seconds_removed)
                               : "-"}
-                          </td>
-                          <td className="cell-nowrap">{formatDateTime(ep.updated_at)}</td>
-                          <td className="cell-action">
-                            {ep.status === "processed" && (
-                              <a
+                          </TableCell>
+                          <TableCell className="cell-nowrap">{formatDateTime(ep.updated_at)}</TableCell>
+                          <TableCell className="cell-action">
+                            {ep.status === "processed" && !ep.excluded_by && (
+                              <DownloadButton
                                 className="btn btn-small"
                                 href={`/api/episodes/${ep.id}/download`}
                                 download
@@ -451,54 +466,42 @@ export function PodcastDetailPage() {
                                 aria-label="Download processed MP3"
                               >
                                 <DownloadSimpleIcon size={14} />
-                              </a>
+                              </DownloadButton>
                             )}{" "}
                             {action && (
-                              <button
+                              <ActionButton
                                 className="btn btn-small"
                                 disabled={actionBusy === ep.id}
                                 onClick={() => void runAction(ep)}
                               >
                                 {actionBusy === ep.id ? "…" : action.label}
-                              </button>
+                              </ActionButton>
                             )}{" "}
                             {ep.status === "failed" && (
-                              <button
+                              <ActionButton
                                 className="btn btn-small"
                                 disabled={actionBusy === ep.id}
                                 onClick={() => void dismissRow(ep)}
                                 title="Give up on this episode: mark it skipped so it stops alerting"
                               >
                                 Dismiss
-                              </button>
+                              </ActionButton>
                             )}
-                          </td>
-                        </tr>
+                          </TableCell>
+                        </TableRow>
                       );
                     })}
-                  </tbody>
-                </table>
+                  </TableBody>
+                </Table>
               </div>
             )}
 
             {episodes && episodes.total > episodes.page_size && (
-              <div className="pagination">
-                <button className="btn btn-small" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-                  <CaretLeftIcon size={12} weight="bold" /> Prev
-                </button>
-                <span className="pagination-info">
-                  Page {episodes.page} of {totalPages} · {episodes.total} episodes
-                </span>
-                <button
-                  className="btn btn-small"
-                  disabled={page >= totalPages}
-                  onClick={() => setPage((p) => p + 1)}
-                >
-                  Next <CaretRightIcon size={12} weight="bold" />
-                </button>
-              </div>
+              <TablePagination component="div" count={episodes.total} page={page - 1}
+                rowsPerPage={episodes.page_size} rowsPerPageOptions={[episodes.page_size]}
+                onPageChange={(_event, nextPage) => setPage(nextPage + 1)} />
             )}
-          </section>
+          </Paper>
         </>
       )}
 

@@ -4,115 +4,77 @@
 
 <h1 align="center">Hushcast</h1>
 
-<p align="center"><b>Your podcasts, without the ads.</b></p>
-
-Hushcast is a self-hosted server that removes ads from your podcasts. Add a podcast, and every new episode is automatically transcribed, scanned for ads and sponsor reads by an LLM, and cut clean. You subscribe your regular podcast app to the feed Hushcast serves and just listen.
+Hushcast is a self-hosted podcast ad remover. Add a show and Hushcast transcribes new episodes, finds ads and sponsor reads, cuts those sections, and publishes the finished episodes to a private RSS feed. Subscribe in a podcast app that accepts custom RSS URLs.
 
 <p align="center">
-  <img src="docs/screenshots/dashboard.png" alt="Hushcast dashboard" width="800" />
+  <img src="docs/screenshots/dashboard.png" alt="Hushcast podcast library showing four sample shows, processed episode counts, and private RSS copy buttons" width="1000" />
 </p>
 
-## Highlights
+## What you can do
 
-- **Works with any podcast app.** Each podcast gets its own private RSS feed. Subscribe to it like any other show.
-- **Bring your own AI.** Works with any OpenAI-compatible transcription and chat endpoint: cloud APIs or fully local models. No data leaves your network unless you choose a cloud provider.
-- **Invisible when it matters.** Only fully processed episodes appear in your feed, so your app never sees a half-finished episode, and listening history is preserved.
-- **Tunable detection.** Edit the detection prompt, add per-podcast hints, and correct mistakes. Corrections feed back into future detection.
+- **Manage your library.** Search for shows by name or paste an RSS URL. Queue older episodes on demand and [automatically exclude episodes by title](#automatically-exclude-episodes).
+- **Follow episode processing.** See each stage and expand the latest step logs. Compatible Whisper servers can report detailed, resumable transcription progress.
+- **Review and correct ad cuts.** Jump between flagged blocks in the transcript, mark missed ads, and restore show content that was flagged by mistake. Choose **Reprocess → Re-remove ads** to apply corrections to the audio. Review distilled hints before applying them to future episodes of that show.
+- **Choose your AI providers.** Use OpenAI-compatible transcription and chat services. Choose candidate detection with optional verification or scan the entire transcript in one structured request. Configurable Gemini quota safeguards can defer work and resume automatically.
+- **Keep feeds private.** Finished episodes appear in token-protected feeds with their original episode IDs. The web account supports optional authenticator-based two-factor authentication. SMTP alerts can report failures, outages, and recoveries. [Two-factor setup](docs/two-factor-authentication.md) · [Email alerts](docs/email-notifications.md)
+
+### Episode progress and transcript review
+
+Screenshots use sample podcast data.
+
+<p align="center">
+  <img src="docs/screenshots/episode-progress.png" alt="Episode page showing original and processed duration, time removed, and the processing stages" width="1000" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/transcript.png" alt="Transcript with flagged ad blocks and an overview for jumping to each block" width="1000" />
+</p>
 
 ## Getting started
 
-### 1. Pick your AI endpoints
+### 1. Build and start the fork
 
-You need two OpenAI-compatible endpoints, entered in **Settings** on first run:
+Clone or download this repository and open its directory.
 
-- **Transcription**: anything implementing the OpenAI transcriptions API.
-- **LLM**: anything implementing the OpenAI chat-completions API.
-
-<details>
-<summary><b>Example: everything at OpenAI</b> (one account, no hardware)</summary>
-
-| Setting | Value |
-|---|---|
-| Transcription base URL | `https://api.openai.com/v1` |
-| Transcription model | `whisper-1` |
-| LLM base URL | `https://api.openai.com/v1` |
-| LLM model | `gpt-4o-mini` (or better) |
-
-</details>
-
-<details>
-<summary><b>Example: cloud mix</b> (Groq for audio, OpenRouter for the LLM)</summary>
-
-| Setting | Value |
-|---|---|
-| Transcription base URL | `https://api.groq.com/openai/v1` |
-| Transcription model | `whisper-large-v3` |
-| LLM base URL | `https://openrouter.ai/api/v1` |
-| LLM model | any chat model, e.g. `z-ai/glm-5.3-flash` |
-
-</details>
-
-<details>
-<summary><b>Example: fully local</b> (no data leaves your network, needs a GPU for reasonable speed)</summary>
-
-| Setting | Value |
-|---|---|
-| Transcription base URL | `http://<whisper-host>:8000/v1` ([speaches](https://github.com/speaches-ai/speaches) or [whisperx-api-server](https://github.com/Nyralei/whisperx-api-server)) |
-| Transcription model | `large-v3` |
-| Word timestamps | enable if your provider supports them, sharpens cut boundaries |
-| LLM base URL | `http://<ollama-host>:11434/v1` (Ollama, vLLM/llama.cpp work the same way) |
-| LLM model | a strong long-context instruct model, e.g. `qwen2.5:32b-instruct` |
-
-</details>
-
-The two endpoints are independent. Mix and match freely. Each takes an API key unless your server is unauthenticated.
-
-### 2. Deploy with Docker
+Docker Compose builds the fork from this checkout. Open the web UI at `http://localhost:4874` for a local trial. For a remote HTTPS deployment, copy `.env.example` to `.env` and set `HUSHCAST_PUBLIC_URL` to the URL your podcast app will use. Set `HUSHCAST_ALLOWED_ORIGIN` to the external browser origin, including any non-default port, and set `HUSHCAST_SECURE_COOKIES=true`. Keep `/config` and `/data` on persistent storage for the database, settings, audio, and transcripts.
 
 ```bash
-mkdir hushcast && cd hushcast
-curl -O https://raw.githubusercontent.com/msitt/hushcast/master/docker-compose.yml
-docker compose up -d
+docker compose up -d --build
 ```
 
-Before starting, edit the compose file and set:
+The container defaults to UID and GID 1000. Set `PUID` and `PGID` in the Compose environment if your host volumes need a different owner. If you change those values later, update ownership of existing files on the host.
 
-- **`HUSHCAST_PUBLIC_URL`**: the external URL the app is reachable at, which gets baked into feed URLs.
-- **Volumes**: `/config` holds the database and settings and `/data` holds audio and transcripts.
+### 2. Configure transcription and ad detection
 
-Serve the app over HTTPS (reverse proxy or tunnel). Feeds are protected by a secret token in the URL.
+Open the web UI and create your account. In **Settings**, configure **Transcription** and **Ad detection** independently.
 
-#### Container user
+| Setting | What to enter |
+|---|---|
+| Transcription | An OpenAI-compatible transcription base URL, model, and API key if required. Enable word timestamps if your provider supports them. |
+| Legacy detection | An OpenAI-compatible chat completions base URL, model, and API key if required. You can enable candidate verification for a second pass before cutting. |
+| Whole episode inventory | The provider's base URL and model. If it needs an API key, mount it as a read-only file and enter its container path in **Ad detection**. For Gemini, set the local quota safeguards to match your project's limits. |
 
-The user defaults to uid:gid **1000:1000**. To use a different one, set `PUID`/`PGID` in the environment:
+Use **Test connection** where available to check the provider settings.
 
-```yaml
-services:
-  hushcast:
-    environment:
-      - PUID=99
-      - PGID=100
-```
+### 3. Add a podcast and subscribe
 
-This only sets ownership on `/config` and `/data` themselves, not recursively, so it stays fast even with a large `/data`. Files created afterward are owned correctly since the app runs as that uid:gid. If you change `PUID`/`PGID` after the first startup, fix existing files yourself: `chown -R <uid>:<gid>` on your host `config`/`data` directories.
+1. From **Podcasts**, search by name or paste the show's RSS URL.
+2. Wait for a new episode to finish or queue a back-catalogue episode from the show's page.
+3. Choose **Copy feed URL** and add the private URL in your podcast app.
 
-### 3. Set up and subscribe
+### Automatically exclude episodes
 
-Open the web UI. The first visit creates your login, then:
+1. In **Podcasts**, open the show and expand **Feed settings**.
+2. In **Exclude episode titles containing**, enter one phrase per line. For example, put `Bonus episode` and `Trailer` on separate lines.
+3. Click **Save**.
 
-1. Go to **Settings** and enter your transcription and LLM endpoints.
-2. Go to the home page and add a podcast.
-3. Copy the podcast's subscribe URL into your podcast app.
-
-New episodes process automatically. Existing back-catalog episodes aren't processed by default. Queue any you want from the UI.
-
----
+A title containing any of those phrases matches, regardless of capitalisation. Hushcast skips matching episodes during processing and hides them from the private RSS feed, including episodes it already processed. The rules apply to existing and future episodes of that show. Remove a phrase and save to allow those episodes again.
 
 ## Details
 
 ### Authentication
 
-The web UI and API require a login (created on first visit, changeable under **Settings → Authentication**). If a reverse proxy already authenticates the UI, disable the built-in login with `HUSHCAST_AUTH=disabled`.
+The web UI and API require a login (created on first visit, changeable under **Settings → Account**). If a reverse proxy already authenticates the UI, disable the built-in login with `HUSHCAST_AUTH=disabled`.
 
 ### Reverse proxy
 
@@ -121,7 +83,7 @@ Podcast clients can't log in, so if your proxy adds its own auth layer, these ro
 - **`/p/*`**: the served feeds and episode audio. They're self-protected by the secret token in the path (shown in Settings, regenerable). Pass `Range` request headers through untouched. Clients use them to stream and seek.
 - **`/healthz`** (optional): only if you point external uptime monitoring at it.
 
-Everything else (the UI, `/assets/*`, `/api/*`) should stay protected.
+Keep the UI and API behind your authentication layer. For HTTPS, set `HUSHCAST_ALLOWED_ORIGIN` to the external browser origin and enable `HUSHCAST_SECURE_COOKIES`.
 
 ### Environment variables
 
@@ -133,12 +95,16 @@ Everything else (the UI, `/assets/*`, `/api/*`) should stay protected.
 | `HUSHCAST_PORT` | `4874` | Listen port inside the container (Docker only) |
 | `HUSHCAST_AUTH` | `enabled` | Set to `disabled` only when a reverse proxy already protects the app |
 | `HUSHCAST_LOG_LEVEL` | unset | Debug override. Normally change the log level from the UI instead |
+| `HUSHCAST_ALLOWED_ORIGIN` | `http://localhost:4874` | Browser origin allowed to make state-changing API requests |
+| `HUSHCAST_SECURE_COOKIES` | `false` | Mark session cookies secure for HTTPS |
+| `HUSHCAST_TOTP_KEY_FILE` | unset | Path to the mounted encryption key for two-factor authentication |
+| `HUSHCAST_SMTP_PASSWORD_FILE` | unset | Path to the mounted SMTP password file |
 
 Everything else is runtime settings, edited in the web UI and stored in the database.
 
 ### Development
 
-Requirements: [uv](https://docs.astral.sh/uv/), Node 24 (`.node-version`, fnm-compatible), ffmpeg on PATH.
+Install [uv](https://docs.astral.sh/uv/), Node 24 (see `.node-version`), and ffmpeg. Set `HUSHCAST_ALLOWED_ORIGIN=http://localhost:5173` for the backend when opening the Vite frontend at that address.
 
 ```bash
 uv sync                       # install backend deps
@@ -158,6 +124,10 @@ The database migrates itself to head on startup. After changing `models.py`, gen
 uv run alembic revision --autogenerate -m "describe the change"
 uv run alembic upgrade head        # or just restart the app
 ```
+
+## Upstream
+
+This fork is based on [msitt/hushcast](https://github.com/msitt/hushcast).
 
 ## License
 

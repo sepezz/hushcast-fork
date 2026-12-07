@@ -1,0 +1,1 @@
+- Episode pages show live processing progress with a spinner, completed ticks and failure crosses. Step logs show the latest attempt for each step, keeping retries from filling the page with old errors.

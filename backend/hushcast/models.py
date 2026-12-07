@@ -62,6 +62,7 @@ class Feed(Base):
     consecutive_poll_failures: Mapped[int] = mapped_column(Integer, default=0)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     whitelisted: Mapped[bool] = mapped_column(Boolean, default=False)
+    excluded_title_phrases: Mapped[str | None] = mapped_column(Text, nullable=True)
     detection_hints: Mapped[str | None] = mapped_column(Text, nullable=True)  # user-written, never touched by AI
     learned_hints: Mapped[str | None] = mapped_column(Text, nullable=True)  # distiller-owned
     hints_distilled_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
@@ -88,15 +89,19 @@ class Episode(Base):
     status: Mapped[str] = mapped_column(String(20), default="discovered", index=True)
     status_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
     retry_count: Mapped[int] = mapped_column(Integer, default=0)
+    quota_ready_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     # Step name of the most recent failure. retry_count tracks consecutive
     # failures of this same step.
     last_failed_step: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    reprocess_from_step: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
     original_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     processed_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     processed_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     processed_duration_s: Mapped[float | None] = mapped_column(Float, nullable=True)
     processed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    delivery_purged_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     ad_seconds_removed: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
@@ -145,7 +150,7 @@ class Segment(Base):
     episode_id: Mapped[int] = mapped_column(ForeignKey("episodes.id", ondelete="CASCADE"), index=True)
     start_s: Mapped[float] = mapped_column(Float)
     end_s: Mapped[float] = mapped_column(Float)
-    category: Mapped[str] = mapped_column(String(20))  # ad|sponsor|self_promo
+    category: Mapped[str] = mapped_column(String(20))  # legacy or whole-episode REMOVE kind
     confidence: Mapped[float] = mapped_column(Float, default=1.0)
     reason: Mapped[str] = mapped_column(Text, default="")
     kept: Mapped[bool] = mapped_column(Boolean, default=False)  # user says: not an ad (false positive)
@@ -183,6 +188,32 @@ class LlmCall(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
+class GeminiQuotaAttempt(Base):
+    """One issued provider request, independent of optional LLM debug logging."""
+
+    __tablename__ = "gemini_quota_attempts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    episode_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    model: Mapped[str] = mapped_column(Text)
+    attempted_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    estimated_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    actual_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    outcome: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    legacy_llm_call_id: Mapped[int | None] = mapped_column(Integer, unique=True, nullable=True)
+
+
+class GeminiQuotaHold(Base):
+    """Provider-requested cooldown shared by all episode jobs."""
+
+    __tablename__ = "gemini_quota_hold"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    not_before: Mapped[datetime] = mapped_column(UTCDateTime)
+    reason: Mapped[str] = mapped_column(String(40))
+
+
 class TranscriptionCall(Base):
     """One provider transcription request, usage accounting only (the raw
     payload debug log lives on disk next to the transcript)."""
@@ -201,9 +232,109 @@ class TranscriptionCall(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
+class AudioDeliveryObservation(Base):
+    """Temporary, token-free observations of private processed-audio responses."""
+
+    __tablename__ = "audio_delivery_observations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    episode_id: Mapped[int] = mapped_column(ForeignKey("episodes.id", ondelete="CASCADE"), index=True)
+    request_id: Mapped[str] = mapped_column(String(32), unique=True)
+    method: Mapped[str] = mapped_column(String(8))
+    range_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    range_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # JSON list of inclusive numeric [start, end] pairs for multipart requests.
+    range_spans_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    file_size: Mapped[int] = mapped_column(Integer)
+    response_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    bytes_sent: Mapped[int] = mapped_column(Integer, default=0)
+    response_completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    # NULL means no reliable disconnect signal was available.
+    disconnect_observed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    completed_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
 class Setting(Base):
     __tablename__ = "settings"
 
     key: Mapped[str] = mapped_column(String(100), primary_key=True)
     value: Mapped[str] = mapped_column(Text)  # JSON-encoded
     is_secret: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class NotificationIncident(Base):
+    __tablename__ = "notification_incidents"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    incident_type: Mapped[str] = mapped_column(String(40))
+    incident_key: Mapped[str] = mapped_column(String(200), unique=True)
+    status: Mapped[str] = mapped_column(String(12), default="open")
+    first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    occurrence_count: Mapped[int] = mapped_column(Integer, default=1)
+    last_sent_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    safe_reason_code: Mapped[str] = mapped_column(String(60), default="")
+
+
+class NotificationDelivery(Base):
+    __tablename__ = "notification_deliveries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    incident_id: Mapped[int] = mapped_column(ForeignKey("notification_incidents.id", ondelete="CASCADE"), index=True)
+    destination_type: Mapped[str] = mapped_column(String(20))
+    event_type: Mapped[str] = mapped_column(String(40))
+    subject: Mapped[str] = mapped_column(String(250))
+    body: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(String(12), default="pending")
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    sanitized_failure_code: Mapped[str | None] = mapped_column(String(60), nullable=True)
+
+
+class AuthAccount(Base):
+    __tablename__ = "auth_accounts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(200), unique=True)
+    password_hash: Mapped[str] = mapped_column(Text)
+    session_version: Mapped[int] = mapped_column(Integer, default=1)
+    totp_secret_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    totp_confirmed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    pending_totp_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pending_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    pending_session_binding: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pending_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_accepted_totp_step: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    password_failures: Mapped[int] = mapped_column(Integer, default=0)
+    password_window_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    factor_failures: Mapped[int] = mapped_column(Integer, default=0)
+    factor_window_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    cooldown_until: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+class AuthRecoveryCode(Base):
+    __tablename__ = "auth_recovery_codes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("auth_accounts.id", ondelete="CASCADE"), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    used_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+
+class AuthLoginChallenge(Base):
+    __tablename__ = "auth_login_challenges"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("auth_accounts.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    consumed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

@@ -1,0 +1,1 @@
+- Give ad detection more response capacity to accommodate model reasoning while requesting compact JSON results and short reasons.

@@ -3,7 +3,10 @@
 .git/
 config/
 data/
+secrets/
+backups/
 .env
+.env.*
 .venv/
 __pycache__/
 *.pyc

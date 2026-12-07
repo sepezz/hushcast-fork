@@ -98,3 +98,91 @@ class TestPromptLayering:
         )
         user = msgs[1]["content"]
         assert "learned" not in user and "guidance wins" not in user
+
+
+@pytest.fixture
+def active_hint_settings(tmp_path):
+    from hushcast.settings_store import DEFAULTS
+    key = tmp_path / "key"
+    key.write_text("test-key")
+    return dict(DEFAULTS, ad_detection_mode="whole_episode",
+                whole_episode_llm_api_key_file=str(key),
+                llm_base_url="http://unavailable-local/v1", llm_model="old-local-model")
+
+
+async def test_distill_uses_active_provider_and_records_quota(active_hint_settings, monkeypatch):
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from hushcast.detection import corrections
+    from hushcast.detection.llm import ChatResult, LLMClient
+
+    admissions = []
+
+    @asynccontextmanager
+    async def attempt(settings, episode_id, estimate):
+        admissions.append((settings, episode_id, estimate))
+        yield 42
+
+    async def chat(self, messages, *, schema=None, recorder=None):
+        assert self.base_url == active_hint_settings["whole_episode_llm_base_url"]
+        assert self.model == active_hint_settings["whole_episode_llm_model"]
+        assert self.api_key == "test-key"
+        await recorder({"status_code": 200, "response_json": {"usage": {"total_tokens": 12}}})
+        return ChatResult('{"feed_hints":["Recognize commercial brand slogans"],"global_hints":[]}', "stop")
+
+    completed = AsyncMock()
+    monkeypatch.setattr(corrections.gemini_quota.limiter, "attempt", attempt)
+    monkeypatch.setattr(corrections.gemini_quota, "complete_attempt", completed)
+    monkeypatch.setattr(LLMClient, "chat", chat)
+    result = await corrections.distill(
+        corrections.distill_client(active_hint_settings), podcast_title="Test", user_hints=None,
+        current_feed_hints=None, current_global_hints=None,
+        corrections=[corrections.Correction("false_negative", "Episode", "ad", "", "Brand slogan")],
+    )
+    assert result == ("- Recognize commercial brand slogans", "")
+    assert len(admissions) == 1
+    assert admissions[0][1] is None
+    completed.assert_awaited_once_with(42, status_code=200, actual_tokens=12, outcome="success", hold_until=None, hold_reason=None)
+
+
+def test_distill_legacy_keeps_its_configured_provider(active_hint_settings):
+    from hushcast.detection.corrections import distill_client
+    client = distill_client(dict(active_hint_settings, ad_detection_mode="legacy"))
+    assert client.base_url == "http://unavailable-local/v1"
+    assert client.model == "old-local-model"
+
+
+async def test_distill_quota_deferral_does_not_call_provider(active_hint_settings, monkeypatch):
+    from contextlib import asynccontextmanager
+    from datetime import UTC, datetime
+    from unittest.mock import AsyncMock
+
+    from hushcast.detection import corrections
+    from hushcast.detection.llm import LLMClient
+
+    @asynccontextmanager
+    async def attempt(*args):
+        raise corrections.gemini_quota.QuotaDeferred(datetime(2030, 1, 1, tzinfo=UTC), "daily local budget")
+        yield
+
+    chat = AsyncMock()
+    monkeypatch.setattr(corrections.gemini_quota.limiter, "attempt", attempt)
+    monkeypatch.setattr(LLMClient, "chat", chat)
+    with pytest.raises(corrections.gemini_quota.QuotaDeferred):
+        await corrections.distill_client(active_hint_settings).chat([{"role": "user", "content": "test"}])
+    chat.assert_not_awaited()
+
+
+def test_whole_episode_request_includes_accepted_hints(active_hint_settings):
+    from hushcast.detection.whole_episode import build_request
+    body = build_request(
+        make_transcript(), "Podcast", "Episode",
+        dict(active_hint_settings, global_learned_hints="Global correction"),
+        detection_hints="User instruction", learned_hints="Podcast correction",
+    )
+    prompt = body["messages"][1]["content"]
+    assert "Global correction" in prompt
+    assert "Podcast correction" in prompt
+    assert "User instruction" in prompt
+    assert "podcast-specific guidance wins" in prompt

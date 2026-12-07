@@ -37,6 +37,7 @@ async def lifespan(app: FastAPI):
     async with session_factory()() as session:
         await settings_store.ensure_feed_token(session)
         await auth.refresh(session)
+        await auth.initialize_mode(session)
         settings = await settings_store.get_all(session)
     loglevel.apply(loglevel.effective(settings))
     await worker.start()
@@ -61,8 +62,14 @@ async def auth_guard(request: Request, call_next):
     """401 unauthenticated /api requests. /p/* (token-gated feeds), /healthz,
     and the SPA shell stay public. The login/setup endpoints exempt themselves
     via auth.PUBLIC_API_PATHS. No-op when HUSHCAST_AUTH=disabled."""
-    if auth.is_protected(request.url.path) and not auth.request_authenticated(request):
-        return JSONResponse({"detail": "authentication required"}, status_code=401)
+    try:
+        auth.check_origin(request)
+    except HTTPException as exc:
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    if auth.is_protected(request.url.path):
+        async with session_factory()() as session:
+            if not await auth.request_authenticated(request, session):
+                return JSONResponse({"detail": "authentication required"}, status_code=401)
     return await call_next(request)
 
 

@@ -13,7 +13,8 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_config
-from ..models import Episode, Job, LlmCall, Segment, utcnow
+from ..episode_exclusions import matching_exclusion
+from ..models import Episode, Feed, Job, LlmCall, Segment, utcnow
 from ..pipeline import state
 from ..pipeline.worker import worker
 from .deps import get_session
@@ -38,6 +39,7 @@ class EpisodeOut(BaseModel):
     title: str
     published_at: datetime | None
     status: str
+    excluded_by: str | None = None
     status_detail: str | None
     retry_count: int
     duration_s: float | None
@@ -102,11 +104,15 @@ async def list_episodes(
             .limit(page_size)
         )
     ).scalars().all()
+    feed = await session.get(Feed, feed_id)
+    items = [EpisodeOut.model_validate(e, from_attributes=True) for e in rows]
+    for item in items:
+        item.excluded_by = matching_exclusion(item.title, feed.excluded_title_phrases) if feed else None
     return {
         "total": total,
         "page": page,
         "page_size": page_size,
-        "items": [EpisodeOut.model_validate(e, from_attributes=True) for e in rows],
+        "items": items,
     }
 
 
@@ -143,6 +149,8 @@ async def episode_detail(episode_id: int, session: AsyncSession = Depends(get_se
         has_cues=(get_config().cues_dir / f"{episode_id}.json").exists(),
         has_original=_original_file(ep) is not None,
     )
+    feed = await session.get(Feed, ep.feed_id)
+    detail.excluded_by = matching_exclusion(ep.title, feed.excluded_title_phrases) if feed else None
     return detail
 
 
@@ -280,6 +288,7 @@ class LlmCallSummary(BaseModel):
     created_at: datetime
     url: str
     model: str
+    phase: str
     provider: str | None
     status_code: int | None
     finish_reason: str | None
@@ -305,6 +314,21 @@ def _call_extras(call: LlmCall) -> tuple[str | None, int | None]:
         return None, None
 
 
+def _call_events(call: LlmCall) -> tuple[str, str | None, list[str]]:
+    """Read stage metadata from existing events storage, with old calls as detection."""
+    phase = "candidate detection"
+    candidate_range = None
+    events = []
+    for event in json.loads(call.events_json) if call.events_json else []:
+        if event.startswith("stage: "):
+            phase = event.removeprefix("stage: ")
+        elif event.startswith("candidate range: "):
+            candidate_range = event.removeprefix("candidate range: ")
+        else:
+            events.append(event)
+    return phase, candidate_range, events
+
+
 @router.get("/episodes/{episode_id}/llm-calls")
 async def episode_llm_calls(
     episode_id: int, session: AsyncSession = Depends(get_session)
@@ -317,14 +341,16 @@ async def episode_llm_calls(
     out = []
     for c in calls:
         provider, reasoning_tokens = _call_extras(c)
+        phase, _candidate_range, events = _call_events(c)
         out.append(
             LlmCallSummary(
                 id=c.id, created_at=c.created_at, url=c.url, model=c.model,
+                phase=phase,
                 provider=provider, status_code=c.status_code, finish_reason=c.finish_reason,
                 prompt_tokens=c.prompt_tokens, completion_tokens=c.completion_tokens,
                 reasoning_tokens=reasoning_tokens,
                 elapsed_s=c.elapsed_s, request_chars=len(c.request_json), response_chars=len(c.response_text),
-                event_count=len(json.loads(c.events_json)) if c.events_json else 0,
+                event_count=len(events),
             )
         )
     return out
@@ -336,6 +362,7 @@ async def llm_call_detail(call_id: int, session: AsyncSession = Depends(get_sess
     if call is None:
         raise HTTPException(404, "call not found")
     provider, reasoning_tokens = _call_extras(call)
+    phase, candidate_range, events = _call_events(call)
     response_raw = json.loads(call.response_json) if call.response_json else None
     reasoning = None
     if isinstance(response_raw, dict):
@@ -348,6 +375,8 @@ async def llm_call_detail(call_id: int, session: AsyncSession = Depends(get_sess
         "created_at": call.created_at,
         "url": call.url,
         "model": call.model,
+        "phase": phase,
+        "candidate_range": candidate_range,
         "provider": provider,
         "status_code": call.status_code,
         "finish_reason": call.finish_reason,
@@ -356,7 +385,7 @@ async def llm_call_detail(call_id: int, session: AsyncSession = Depends(get_sess
         "response": call.response_text,
         "response_raw": response_raw,
         "reasoning": reasoning if isinstance(reasoning, str) and reasoning.strip() else None,
-        "events": json.loads(call.events_json) if call.events_json else [],
+        "events": events,
         "prompt_tokens": call.prompt_tokens,
         "completion_tokens": call.completion_tokens,
         "reasoning_tokens": reasoning_tokens,
@@ -424,11 +453,22 @@ async def _queue_episode(session: AsyncSession, episode_id: int, allowed_from: s
     ep = await session.get(Episode, episode_id)
     if ep is None:
         raise HTTPException(404, "episode not found")
+    feed = await session.get(Feed, ep.feed_id)
+    phrase = matching_exclusion(ep.title, feed.excluded_title_phrases) if feed else None
+    if phrase:
+        raise HTTPException(409, f'Episode excluded by title phrase "{phrase}". Remove the phrase in Feed settings to process it.')
     if ep.status not in allowed_from:
         raise HTTPException(409, f"episode is {ep.status}, cannot queue from that state")
     state.validate_transition(ep.status, state.QUEUED)
+    # Manual processing uses a fresh job. Worker restart recovery retains its ticket.
+    for ticket in get_config().original_audio_dir.glob(f"{episode_id}.*.whisper-job.json"):
+        ticket.unlink(missing_ok=True)
     ep.status = state.QUEUED
     ep.status_detail = None
+    # A deliberate new processing run creates a new audio generation. Old
+    # delivery evidence remains in the audit table but cannot purge its output.
+    ep.delivered_at = None
+    ep.delivery_purged_at = None
     await session.commit()
     worker.enqueue(episode_id)
 
@@ -488,11 +528,16 @@ async def reprocess_episode(
     ep = await session.get(Episode, episode_id)
     if ep is None:
         raise HTTPException(404, "episode not found")
+    feed = await session.get(Feed, ep.feed_id)
+    phrase = matching_exclusion(ep.title, feed.excluded_title_phrases) if feed else None
+    if phrase:
+        raise HTTPException(409, f'Episode excluded by title phrase "{phrase}". Remove the phrase in Feed settings to process it.')
     if ep.status in state.ACTIVE or ep.status == state.QUEUED:
         raise HTTPException(409, "episode is currently queued/processing")
 
     config = get_config()
     step_idx = REPROCESS_STEPS.index(from_step)
+    ep.reprocess_from_step = from_step
     # clear artifacts for from_step and everything after it
     if step_idx <= REPROCESS_STEPS.index("cut") and ep.processed_path:
         Path(ep.processed_path).unlink(missing_ok=True)
@@ -502,6 +547,8 @@ async def reprocess_episode(
     if step_idx <= REPROCESS_STEPS.index("detect"):
         await session.execute(delete(Segment).where(Segment.episode_id == episode_id))
     if step_idx <= REPROCESS_STEPS.index("transcribe"):
+        for ticket in config.original_audio_dir.glob(f"{episode_id}.*.whisper-job.json"):
+            ticket.unlink(missing_ok=True)
         # the raw provider-call log ({id}.raw.json) is kept on purpose: like llm_calls,
         # it accumulates across runs so earlier attempts stay inspectable in the UI
         (config.transcripts_dir / f"{episode_id}.json").unlink(missing_ok=True)
@@ -514,6 +561,8 @@ async def reprocess_episode(
 
     ep.status = state.QUEUED
     ep.status_detail = None
+    ep.delivered_at = None
+    ep.delivery_purged_at = None
     ep.retry_count = 0
     ep.last_failed_step = None
     await session.commit()

@@ -10,9 +10,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+import httpx
+
 from ..transcription.base import Transcript
+from . import gemini_quota, prompts
 from .llm import LLMClient, parse_json_object
 from .prompts import render_lines
 
@@ -20,6 +24,68 @@ log = logging.getLogger(__name__)
 
 EXCERPT_CONTEXT_S = 30.0
 MAX_CORRECTIONS_IN_PROMPT = 60  # newest first, enough signal without unbounded prompts
+
+
+def distill_client(settings: dict[str, Any]) -> LLMClient:
+    """Use the active detector's provider, including its secret-file authentication."""
+    if settings.get("ad_detection_mode") != "whole_episode":
+        return LLMClient(settings)
+    mapped = dict(settings)
+    for target, source in (
+        ("llm_base_url", "whole_episode_llm_base_url"),
+        ("llm_model", "whole_episode_llm_model"),
+        ("llm_extra_params", "whole_episode_llm_extra_params"),
+        ("llm_timeout_s", "whole_episode_llm_timeout_s"),
+        ("llm_max_tokens", "whole_episode_llm_max_response_tokens"),
+    ):
+        mapped[target] = settings[source]
+    if not str(mapped["llm_base_url"]).startswith("https://"):
+        raise RuntimeError("Hint generation requires an HTTPS AI endpoint")
+    try:
+        mapped["llm_api_key"] = Path(settings["whole_episode_llm_api_key_file"]).read_text().strip()
+    except OSError as exc:
+        raise RuntimeError("Hint generation API key file is missing or unreadable") from exc
+    if not mapped["llm_api_key"]:
+        raise RuntimeError("Hint generation API key file is empty")
+    return QuotaDistillClient(mapped, settings)
+
+
+class QuotaDistillClient(LLMClient):
+    def __init__(self, mapped: dict[str, Any], settings: dict[str, Any]):
+        super().__init__(mapped)
+        self.quota_settings = settings
+
+    async def chat(self, messages, *, schema=None, recorder=None):
+        estimate = prompts.estimate_tokens(str(messages)) + self.max_tokens
+        async with gemini_quota.limiter.attempt(self.quota_settings, None, estimate) as attempt_id:
+            recorded = False
+
+            async def record(call):
+                nonlocal recorded
+                status = call["status_code"]
+                hold = gemini_quota.provider_429(httpx.Response(429, text=call["response"])) if status == 429 else None
+                payload = call.get("response_json") or {}
+                usage = payload.get("usage") or {}
+                await gemini_quota.complete_attempt(
+                    attempt_id, status_code=status, actual_tokens=usage.get("total_tokens"),
+                    outcome="success" if status == 200 else "provider_error",
+                    hold_until=hold[0] if hold else None, hold_reason=hold[1] if hold else None,
+                )
+                recorded = True
+                if recorder is not None:
+                    await recorder(call)
+
+            try:
+                result = await super().chat(messages, schema=schema, recorder=record)
+                if result.finish_reason == "length":
+                    raise RuntimeError("Hint generation response was truncated. Please try again.")
+                return result
+            except Exception:
+                if not recorded:
+                    await gemini_quota.complete_attempt(
+                        attempt_id, status_code=None, actual_tokens=None, outcome="request_failed",
+                    )
+                raise
 
 DISTILL_SCHEMA: dict[str, Any] = {
     "name": "distilled_hints",

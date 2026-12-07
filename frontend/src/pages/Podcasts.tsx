@@ -1,3 +1,5 @@
+import { StatusLabel, ActionButton } from "../components/ui";
+import { Alert, Box, Card, CardActionArea, Skeleton } from "@mui/material";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { HeadphonesIcon, MicrophoneIcon, PlusIcon } from "@phosphor-icons/react";
@@ -11,7 +13,8 @@ import { CopyButton } from "../components/CopyButton";
 function FeedCard({ feed }: { feed: FeedOut }) {
   const { toastInfo } = useToasts();
   return (
-    <Link to={`/podcasts/${feed.id}`} className="feed-card">
+    <Card className="feed-card" variant="outlined">
+      <CardActionArea component={Link} to={`/podcasts/${feed.id}`}>
       <div className="feed-art">
         {feed.image_url ? (
           <img src={feed.image_url} alt="" loading="lazy" />
@@ -28,22 +31,24 @@ function FeedCard({ feed }: { feed: FeedOut }) {
           <span>
             {feed.processed_count}/{feed.episode_count} processed
           </span>
-          {feed.whitelisted && <span className="chip chip-gray chip-tiny">whitelisted</span>}
+          {feed.whitelisted && <StatusLabel className="chip chip-gray chip-tiny">whitelisted</StatusLabel>}
           {feed.poll_error && (
-            <span className="chip chip-red chip-tiny" title={feed.poll_error}>
+            <StatusLabel className="chip chip-red chip-tiny" title={feed.poll_error}>
               poll error
-            </span>
+            </StatusLabel>
           )}
           {feed.failed_count > 0 && (
-            <span
+            <StatusLabel
               className="chip chip-red chip-tiny"
               title={`${feed.failed_count} episode${feed.failed_count !== 1 ? "s" : ""} failed processing`}
             >
               {feed.failed_count} failed
-            </span>
+            </StatusLabel>
           )}
         </div>
-        <div className="feed-card-actions">
+      </div>
+      </CardActionArea>
+        <Box sx={{ px: 2, pb: 2 }} className="feed-card-actions">
           <CopyButton
             text={feed.subscribe_url}
             label="Copy feed URL"
@@ -57,9 +62,8 @@ function FeedCard({ feed }: { feed: FeedOut }) {
                 : undefined
             }
           />
-        </div>
-      </div>
-    </Link>
+        </Box>
+    </Card>
   );
 }
 
@@ -76,21 +80,21 @@ export function PodcastsPage() {
     <div className="page">
       <div className="page-header">
         <h1>Podcasts</h1>
-        <button className="btn btn-primary" onClick={() => setShowAdd(true)}>
+        <ActionButton className="btn btn-primary" onClick={() => setShowAdd(true)}>
           <PlusIcon size={15} weight="bold" /> Add podcast
-        </button>
+        </ActionButton>
       </div>
 
       {error && (
-        <div className="inline-error">
+        <Alert severity="error">
           {error}{" "}
-          <button className="btn btn-small" onClick={reload}>
+          <ActionButton className="btn btn-small" onClick={reload}>
             Retry
-          </button>
-        </div>
+          </ActionButton>
+        </Alert>
       )}
 
-      {loading && !feeds && <div className="loading">Loading podcasts…</div>}
+      {loading && !feeds && <div className="feed-grid">{[1, 2, 3].map((id) => <Skeleton key={id} variant="rounded" sx={{ height: { xs: 124, sm: 260 } }} />)}</div>}
 
       {feeds && feeds.length === 0 && (
         <div className="empty-hero">
@@ -100,9 +104,9 @@ export function PodcastsPage() {
             Search for a podcast or add an RSS feed, and hushcast will download episodes, transcribe them, find the ads, and serve you a
             clean feed to subscribe to.
           </p>
-          <button className="btn btn-primary" onClick={() => setShowAdd(true)}>
+          <ActionButton className="btn btn-primary" onClick={() => setShowAdd(true)}>
             Add your first podcast
-          </button>
+          </ActionButton>
         </div>
       )}
 

@@ -26,6 +26,12 @@ class AppConfig(BaseSettings):
     # (see auth.py). Set to "disabled" only when something in front of the app
     # (e.g. reverse-proxy auth) already protects it.
     auth: str = "enabled"
+    secure_cookies: bool = False
+    # Exact browser Origin allowed for state-changing API calls.
+    allowed_origin: str = "http://localhost:4874"
+    # Only a path is configured. Never place key bytes in an environment value.
+    totp_key_file: Path | None = None
+    smtp_password_file: Path | None = None
 
     @property
     def auth_disabled(self) -> bool:

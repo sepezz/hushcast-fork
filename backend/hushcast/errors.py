@@ -5,6 +5,10 @@ from email.utils import parsedate_to_datetime
 from time import time
 
 
+class TranscriptionJobFailed(RuntimeError):
+    """Whisper reported a terminal failure for a saved transcription job."""
+
+
 class RateLimitError(RuntimeError):
     """Raised when a provider responds with HTTP 429 (rate limited).
 

@@ -1,0 +1,1 @@
+- Exclude unwanted episodes per podcast using multiple title phrases. Matches skip processing and stay out of the subscription feed, including existing episodes. Remove a phrase to allow matching episodes again.

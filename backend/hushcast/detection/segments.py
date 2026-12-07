@@ -240,6 +240,25 @@ def postprocess(
     return segments
 
 
+def bridge_short_ad_gaps(
+    segments: list[AdSegment], *, protected_ranges: list[tuple[float, float]], max_gap_s: float = 2.0,
+) -> list[AdSegment]:
+    """Join nearby removals without crossing transcript speech or protected content."""
+    out: list[AdSegment] = []
+    for current in sorted(segments, key=lambda item: item.start):
+        if not out:
+            out.append(current)
+            continue
+        previous = out[-1]
+        gap = current.start - previous.end
+        protected = any(end > previous.end and start < current.start for start, end in protected_ranges)
+        if gap <= 0 or (gap <= max_gap_s and not protected):
+            out[-1] = replace(previous, end=max(previous.end, current.end))
+        else:
+            out.append(current)
+    return out
+
+
 def keep_ranges(segments: list[AdSegment], duration: float) -> list[tuple[float, float]]:
     """Complement of the ad segments over [0, duration]."""
     ranges: list[tuple[float, float]] = []

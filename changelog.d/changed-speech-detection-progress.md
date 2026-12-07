@@ -1,0 +1,1 @@
+- Group transcription progress into an expandable section. Hover, tap or use the keyboard to see speech detection, transcription and word timestamp alignment separately.

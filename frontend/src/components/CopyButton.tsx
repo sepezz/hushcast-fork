@@ -1,3 +1,4 @@
+import { ActionButton } from "./ui";
 import { useRef, useState } from "react";
 
 export function CopyButton({
@@ -38,7 +39,7 @@ export function CopyButton({
 
   const title = typeof text === "string" && text.length <= 200 ? text : undefined;
   return (
-    <button
+    <ActionButton
       className={`btn ${small ? "btn-small" : ""} ${className}`.trim()}
       onClick={(e) => {
         e.preventDefault();
@@ -46,13 +47,14 @@ export function CopyButton({
         void copy();
       }}
       title={title}
+      aria-label={copied ? "Copied" : label}
     >
       {copied ? "Copied!" : label}
-    </button>
+    </ActionButton>
   );
 }
 
-// A .log-pre block with a copy button floated in its top-right corner.
+// A .log-pre block with a copy action above the content.
 export function CopyPre({ text }: { text: string }) {
   return (
     <div className="copy-wrap">

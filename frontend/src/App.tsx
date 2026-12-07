@@ -1,9 +1,11 @@
-import { Link, NavLink, Outlet, Route, Routes } from "react-router-dom";
-import { GearSixIcon, MicrophoneIcon, PulseIcon, SignOutIcon } from "@phosphor-icons/react";
+import { useState } from "react";
+import { Link, Outlet, Route, Routes, useLocation } from "react-router-dom";
+import { AppBar, Badge, Box, Drawer, IconButton, List, ListItemButton, ListItemIcon, ListItemText, Toolbar, Typography, useMediaQuery, useTheme } from "@mui/material";
+import { GearSixIcon, ListIcon, MicrophoneIcon, PulseIcon, SignOutIcon } from "@phosphor-icons/react";
 import hushcastIcon from "./assets/hushcast-icon.svg";
 import { ToastProvider } from "./components/Toasts";
 import { AuthGate, useAuth } from "./components/AuthGate";
-import { SystemStatusProvider } from "./components/SystemStatusContext";
+import { SystemStatusProvider, useSystemStatus } from "./components/SystemStatusContext";
 import { StatusStrip } from "./components/StatusStrip";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { PodcastsPage } from "./pages/Podcasts";
@@ -11,78 +13,58 @@ import { PodcastDetailPage } from "./pages/PodcastDetail";
 import { EpisodeDetailPage } from "./pages/EpisodeDetail";
 import { SettingsLayout } from "./pages/settings/SettingsLayout";
 import { SystemPage } from "./pages/System";
-import { useSystemStatus } from "./components/SystemStatusContext";
 
 function Layout() {
   const status = useSystemStatus();
   const auth = useAuth();
-  return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <Link to="/" className="brand">
-          <img src={hushcastIcon} alt="" className="brand-mark" width={24} height={24} />
-          <span className="brand-name">Hushcast</span>
-        </Link>
-        <nav className="nav">
-          <NavLink to="/" end aria-label="Podcasts" className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}>
-            <span className="nav-icon"><MicrophoneIcon size={18} weight="duotone" /></span>
-            <span className="nav-label">Podcasts</span>
-          </NavLink>
-          <NavLink to="/settings" aria-label="Settings" className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}>
-            <span className="nav-icon"><GearSixIcon size={18} weight="duotone" /></span>
-            <span className="nav-label">Settings</span>
-          </NavLink>
-          <NavLink to="/system" aria-label="System" className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}>
-            <span className="nav-icon"><PulseIcon size={18} weight="duotone" /></span>
-            <span className="nav-label">System</span>
-            {status && status.alert_count > 0 ? (
-              <span className="nav-badge">{status.alert_count}</span>
-            ) : null}
-          </NavLink>
-        </nav>
-        {auth?.status.mode === "login" && (
-          <button
-            type="button"
-            className="nav-link sidebar-signout"
-            aria-label="Sign out"
-            title={auth.status.username ? `Signed in as ${auth.status.username}` : undefined}
-            onClick={() => void auth.signOut()}
-          >
-            <span className="nav-icon"><SignOutIcon size={18} weight="duotone" /></span>
-            <span className="nav-label">Sign out</span>
-          </button>
-        )}
-      </aside>
-      <div className="main-col">
-        <UpdateBanner />
-        <StatusStrip />
-        <main className="content">
-          <Outlet />
-        </main>
-      </div>
-    </div>
-  );
+  const location = useLocation();
+  const theme = useTheme();
+  const compact = useMediaQuery(theme.breakpoints.down("md"));
+  const [menuOpen, setMenuOpen] = useState(false);
+  const navigation = [
+    { to: "/", label: "Podcasts", Icon: MicrophoneIcon, selected: !location.pathname.startsWith("/settings") && !location.pathname.startsWith("/system") },
+    { to: "/settings", label: "Settings", Icon: GearSixIcon, selected: location.pathname.startsWith("/settings") },
+    { to: "/system", label: "System", Icon: PulseIcon, selected: location.pathname.startsWith("/system") },
+  ];
+  const drawer = <Box className="mui-navigation" sx={{ p: 2, minHeight: "100%", display: "flex", flexDirection: "column" }}>
+    <Link to="/" className="brand" onClick={() => setMenuOpen(false)}>
+      <img src={hushcastIcon} alt="" className="brand-mark" /><span>Hushcast</span>
+    </Link>
+    <List component="nav" aria-label="Main navigation">
+      {navigation.map(({ to, label, Icon, selected }) => <ListItemButton key={to} component={Link} to={to}
+        selected={selected} onClick={() => setMenuOpen(false)} aria-current={selected ? "page" : undefined} sx={{ mb: 0.5 }}>
+        <ListItemIcon sx={{ minWidth: 34, color: selected ? "primary.main" : "text.secondary" }}><Icon size={20} weight="duotone" /></ListItemIcon>
+        <ListItemText primary={label} />
+        {to === "/system" && !!status?.alert_count && <Badge badgeContent={status.alert_count} color="error" sx={{ mr: 1 }} />}
+      </ListItemButton>)}
+    </List>
+    {auth?.status.mode === "login" && <ListItemButton sx={{ mt: "auto", flexGrow: 0, flexShrink: 0 }} onClick={() => void auth.signOut()}>
+      <ListItemIcon sx={{ minWidth: 34 }}><SignOutIcon size={20} /></ListItemIcon><ListItemText primary="Sign out" />
+    </ListItemButton>}
+  </Box>;
+  return <Box className="app-shell" sx={{ flexDirection: compact ? "column" : "row" }}>
+    {compact && <AppBar position="sticky" color="inherit" elevation={0} sx={{ borderBottom: 1, borderColor: "divider" }}>
+      <Toolbar><IconButton edge="start" aria-label="Open navigation" onClick={() => setMenuOpen(true)} sx={{ mr: 2 }}><ListIcon /></IconButton>
+        <img src={hushcastIcon} alt="" width={26} height={26} /><Typography variant="h6" sx={{ ml: 1.5 }}>Hushcast</Typography>
+      </Toolbar>
+    </AppBar>}
+    <Drawer variant={compact ? "temporary" : "permanent"} open={!compact || menuOpen} onClose={() => setMenuOpen(false)}
+      sx={{ width: compact ? 0 : 228, flexShrink: 0, "& .MuiDrawer-paper": { width: 228, boxSizing: "border-box" } }}>
+      {drawer}
+    </Drawer>
+    <div className="main-col"><UpdateBanner /><StatusStrip /><main className="content"><Outlet /></main></div>
+  </Box>;
 }
 
 export default function App() {
-  return (
-    <ToastProvider>
-      {/* AuthGate sits outside SystemStatusProvider so the status poller
-          doesn't hammer 401s while the login screen is up. */}
-      <AuthGate>
-        <SystemStatusProvider>
-          <Routes>
-          <Route element={<Layout />}>
-            <Route path="/" element={<PodcastsPage />} />
-            <Route path="/podcasts/:id" element={<PodcastDetailPage />} />
-            <Route path="/episodes/:id" element={<EpisodeDetailPage />} />
-            <Route path="/settings/*" element={<SettingsLayout />} />
-            <Route path="/system" element={<SystemPage />} />
-            <Route path="*" element={<div className="empty-hero"><h2>Not found</h2><p>That page does not exist.</p></div>} />
-          </Route>
-          </Routes>
-        </SystemStatusProvider>
-      </AuthGate>
-    </ToastProvider>
-  );
+  return <ToastProvider><AuthGate><SystemStatusProvider>
+    <Routes><Route element={<Layout />}>
+      <Route path="/" element={<PodcastsPage />} />
+      <Route path="/podcasts/:id" element={<PodcastDetailPage />} />
+      <Route path="/episodes/:id" element={<EpisodeDetailPage />} />
+      <Route path="/settings/*" element={<SettingsLayout />} />
+      <Route path="/system" element={<SystemPage />} />
+      <Route path="*" element={<div className="empty-hero"><h2>Not found</h2><p>That page does not exist.</p></div>} />
+    </Route></Routes>
+  </SystemStatusProvider></AuthGate></ToastProvider>;
 }

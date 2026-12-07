@@ -1,0 +1,1 @@
+- Add an optional whole episode advertising inventory with strict line ID cuts, protected spans, separate provider settings, secret file authentication, and bounded transient retries.

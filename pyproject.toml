@@ -16,6 +16,9 @@ dependencies = [
     "pydantic-settings>=2.3",
     "python-slugify>=8.0",
     "apprise>=1.9",
+    "pyotp>=2.10,<3",
+    "cryptography>=50,<51",
+    "greenlet>=3.2",
 ]
 
 [dependency-groups]

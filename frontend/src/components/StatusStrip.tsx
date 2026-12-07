@@ -1,3 +1,4 @@
+import { LinearProgress } from "@mui/material";
 import { Link } from "react-router-dom";
 import { useSystemStatus } from "./SystemStatusContext";
 import { ThemeToggle } from "./ThemeToggle";
@@ -26,8 +27,9 @@ export function StatusStrip() {
           )}
         </>
       ) : (
-        <span className="strip-item strip-muted">Connecting to server…</span>
+        <span className="strip-item strip-muted">Connecting to server…<LinearProgress sx={{ mt: 0.5, width: 150 }} /></span>
       )}
+      {!!status?.processing && <LinearProgress aria-label="Processing episodes" sx={{ width: 100, borderRadius: 1 }} />}
       <span className="strip-right">
         <ThemeToggle />
       </span>

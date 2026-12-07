@@ -1,5 +1,4 @@
 """Web UI auth: password hashing, session tokens, and the setup/login flow."""
-import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -24,24 +23,19 @@ def test_two_hashes_of_same_password_differ():
 
 def test_token_roundtrip(monkeypatch):
     monkeypatch.setattr(auth, "_signing_key", b"k" * 32)
-    token = auth.issue_token()
-    assert auth.verify_token(token)
-    # tampered signature / expiry
-    expires, _, sig = token.partition(".")
-    assert not auth.verify_token(f"{expires}.{'0' * len(sig)}")
-    assert not auth.verify_token(f"{int(expires) + 1}.{sig}")
-    assert not auth.verify_token("not-a-token")
-    assert not auth.verify_token("")
-    # expired
-    assert not auth.verify_token(auth._sign(int(time.time()) - 10))
-    # different key -> invalid
+    from hushcast.models import AuthAccount
+    account = AuthAccount(id=1, username="me", password_hash="hash", session_version=1)
+    token = auth.issue_token(account)
+    assert auth._token_parts(token)[:2] == (1, 1)
+    assert auth._token_parts(token[:-1] + "0") is None
+    assert auth._token_parts("not-a-token") is None
     monkeypatch.setattr(auth, "_signing_key", b"x" * 32)
-    assert not auth.verify_token(token)
+    assert auth._token_parts(token) is None
 
 
 def test_verify_token_without_credentials(monkeypatch):
     monkeypatch.setattr(auth, "_signing_key", None)
-    assert not auth.verify_token("123.abc")
+    assert auth._token_parts("123.abc") is None
 
 
 def test_is_protected():
@@ -80,7 +74,7 @@ def make_client(tmp_path_factory, monkeypatch):
         settings_store.invalidate_cache()
         from hushcast.main import app
 
-        return TestClient(app)
+        return TestClient(app, headers={"Origin": "http://localhost:4874"})
 
     yield _make
     from hushcast.config import get_config
@@ -160,7 +154,7 @@ def test_setup_login_change_flow(make_client):
         assert client.get("/api/settings").status_code == 200
 
         # the pre-change cookie no longer verifies (signing key rotated)
-        assert not auth.verify_token(old_cookie)
+        assert client.get("/api/settings", cookies={auth.COOKIE_NAME: old_cookie}).status_code == 401
 
         # old password is dead, new one works
         client.post("/api/auth/logout")
@@ -191,7 +185,7 @@ def test_credentials_survive_restart(make_client, monkeypatch):
     settings_store.invalidate_cache()
     from hushcast.main import app
 
-    with TestClient(app) as client2:
+    with TestClient(app, headers={"Origin": "http://localhost:4874"}) as client2:
         assert client2.get("/api/auth/status").json()["mode"] == "login"
         client2.cookies.set(auth.COOKIE_NAME, cookie)
         assert client2.get("/api/settings").status_code == 200

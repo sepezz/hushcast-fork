@@ -13,6 +13,7 @@ import httpx
 
 from ..cues.base import Cue
 from ..errors import RateLimitError, parse_retry_after
+from ..settings_store import validate_llm_extra_params
 from ..transcription.base import Transcript
 from . import prompts
 from .segments import AdSegment
@@ -79,6 +80,7 @@ class LLMClient:
         self.temperature = float(settings["llm_temperature"])
         self.max_tokens = int(settings.get("llm_max_tokens") or 16384)
         self.timeout_s = float(settings["llm_timeout_s"])
+        self.extra_params = dict(validate_llm_extra_params(settings.get("llm_extra_params", {})))
 
     async def chat(
         self,
@@ -100,6 +102,7 @@ class LLMClient:
             "max_tokens": self.max_tokens,
             "response_format": response_format,
         }
+        body.update(self.extra_params)
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         input_chars = sum(len(m["content"]) for m in messages)
         for m in messages:
@@ -128,6 +131,9 @@ class LLMClient:
 
         # the request body actually sent (after fallbacks), minus the bulky messages
         params = {k: v for k, v in body.items() if k != "messages"}
+        for key in self.extra_params:
+            if any(secret in key.lower() for secret in ("api_key", "token", "secret", "password", "authorization")):
+                params[key] = "[redacted]"
 
         async def record(*, response_text: str, response_json: Any, finish_reason: str | None,
                          usage: dict[str, Any]) -> None:

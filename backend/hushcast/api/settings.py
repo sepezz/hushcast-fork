@@ -1,14 +1,16 @@
 """Settings API: read (masked), update, provider connection tests."""
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import loglevel, settings_store
+from ..config import get_config
 from ..detection.llm import LLMClient
-from ..notifications import send_test
+from ..notifications import deliver_email, send_test
 from ..pipeline import scheduler
 from ..transcription.openai_compat import build_transcriber
 from .deps import get_session
@@ -19,7 +21,9 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 @router.get("")
 async def get_settings(session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
     await settings_store.ensure_feed_token(session)
-    return settings_store.masked(await settings_store.get_all(session))
+    result = settings_store.masked(await settings_store.get_all(session))
+    result["smtp_password_configured"] = bool(get_config().smtp_password_file and get_config().smtp_password_file.is_file())
+    return result
 
 
 @router.put("")
@@ -32,14 +36,16 @@ async def put_settings(
             raise HTTPException(400, f"log_level must be one of {', '.join(loglevel.LEVELS)}")
     try:
         await settings_store.set_many(session, body)
-    except KeyError as exc:
+    except (KeyError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from exc
     settings = await settings_store.get_all(session)
     if "poll_interval_minutes" in body:
         scheduler.reschedule_poll(int(settings["poll_interval_minutes"]))
     if "log_level" in body:
         loglevel.apply(loglevel.effective(settings))
-    return settings_store.masked(settings)
+    result = settings_store.masked(settings)
+    result["smtp_password_configured"] = bool(get_config().smtp_password_file and get_config().smtp_password_file.is_file())
+    return result
 
 
 @router.post("/regenerate-token")
@@ -62,6 +68,11 @@ async def _effective_settings(
             raise HTTPException(400, f"unknown setting: {key}")
         if key in settings_store.SECRET_KEYS and value == settings_store.MASK:
             continue
+        if key == "notification_urls":
+            try:
+                value = settings_store.restore_notification_urls(value, settings["notification_urls"])
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
         settings[key] = value
     return settings
 
@@ -97,3 +108,20 @@ async def test_notifications(
     settings = await _effective_settings(session, overrides)
     ok, message = await send_test(settings["notification_urls"])
     return {"ok": ok, "message": message}
+
+
+_test_email_lock = asyncio.Lock()
+_last_test_email = 0.0
+
+
+@router.post("/test-email")
+async def test_email(session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
+    global _last_test_email
+    async with _test_email_lock:
+        now = asyncio.get_running_loop().time()
+        if now - _last_test_email < 60:
+            raise HTTPException(429, "test_email_rate_limited")
+        _last_test_email = now
+    settings = await settings_store.get_all(session)
+    ok, code = await deliver_email("[Hushcast] Test email", "This is a Hushcast test email.", settings)
+    return {"ok": ok, "message": code}

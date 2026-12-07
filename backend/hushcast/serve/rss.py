@@ -4,17 +4,19 @@ from __future__ import annotations
 import secrets as pysecrets
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Response
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import settings_store
 from ..api.deps import get_session
 from ..config import get_config
+from ..delivery import episode_lock, reserve_transfer
+from ..episode_exclusions import matching_exclusion
 from ..models import Episode, Feed
 from ..pipeline import state
 from ..rss.rewrite import build_feed_xml
+from .audio_delivery import ObservedAudioResponse
 
 router = APIRouter(prefix="/p", tags=["public"])
 
@@ -51,14 +53,28 @@ async def serve_feed(
 @router.get("/{token}/audio/{episode_id}.mp3")
 @router.head("/{token}/audio/{episode_id}.mp3")
 async def serve_audio(
-    token: str, episode_id: int, session: AsyncSession = Depends(get_session)
-) -> FileResponse:
+    token: str, episode_id: int, request: Request, session: AsyncSession = Depends(get_session)
+) -> ObservedAudioResponse:
     await _check_token(session, token)
-    episode = await session.get(Episode, episode_id)
-    if episode is None or episode.status != state.PROCESSED or not episode.processed_path:
-        raise HTTPException(404, "episode not available")
-    path = Path(episode.processed_path)
-    if not path.exists():
-        raise HTTPException(404, "audio file missing")
-    # FileResponse (Starlette) handles Range/206 and HEAD for us.
-    return FileResponse(path, media_type="audio/mpeg", filename=f"{episode_id}.mp3")
+    # Token lookup may have opened a read transaction before we waited on the
+    # lifecycle lock. End that snapshot so the status check sees a purge that
+    # committed while this request was waiting.
+    await session.rollback()
+    async with episode_lock(episode_id):
+        episode = await session.get(Episode, episode_id)
+        if episode is None or episode.status != state.PROCESSED or not episode.processed_path:
+            raise HTTPException(404, "episode not available")
+        feed = await session.get(Feed, episode.feed_id)
+        if feed and matching_exclusion(episode.title, feed.excluded_title_phrases):
+            raise HTTPException(404, "episode excluded")
+        path = Path(episode.processed_path)
+        if not path.exists():
+            raise HTTPException(404, "audio file missing")
+        # Reserve before leaving the lock. The response releases after its
+        # ASGI body finishes or aborts, so purge cannot race with this request.
+        response = ObservedAudioResponse(
+            path, episode_id=episode_id, range_header=request.headers.get("range"),
+            transfer_reserved=True,
+        )
+        reserve_transfer(episode_id)
+        return response

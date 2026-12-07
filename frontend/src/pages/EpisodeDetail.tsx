@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { DownloadButton, StatusLabel, LoadingState, ActionButton } from "../components/ui";
+import { Paper, Table, TableHead, TableBody, TableRow, TableCell, Alert, Button, Menu, MenuItem, ListItemText } from "@mui/material";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeftIcon, CaretDownIcon, CaretLeftIcon, CaretRightIcon, WarningIcon } from "@phosphor-icons/react";
 import {
@@ -6,6 +8,7 @@ import {
   api,
   type CueOut,
   type EpisodeDetailOut,
+  type FeedOut,
   type JobOut,
   type LlmCallDetail,
   type LlmCallSummary,
@@ -20,6 +23,7 @@ import { useProcessingActive } from "../components/SystemStatusContext";
 import { useToasts } from "../components/Toasts";
 import { CopyButton, CopyPre } from "../components/CopyButton";
 import { StatusChip } from "../components/StatusChip";
+import { EpisodeProgress, latestStepJobs } from "../components/EpisodeProgress";
 import {
   formatDate,
   formatDateTime,
@@ -32,57 +36,30 @@ const CATEGORY_CLASS: Record<string, string> = {
   ad: "chip-red",
   sponsor: "chip-orange",
   self_promo: "chip-purple",
+  third_party_ad: "chip-red",
+  sponsorship: "chip-orange",
+  other_show_promo: "chip-purple",
 };
 
 const REPROCESS_OPTIONS = [
+  { step: "cut", label: "Re-remove ads", hint: "uses current selections, downloads source if needed" },
   { step: "detect", label: "Re-detect ads", hint: "keeps transcript" },
   { step: "transcribe", label: "Re-transcribe", hint: "new transcript, cues and ads" },
   { step: "download", label: "Redo from download", hint: "refetches source audio" },
 ] as const;
 
 function ReprocessMenu({ disabled, onSelect }: { disabled: boolean; onSelect: (step: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", esc);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", esc);
-    };
-  }, [open]);
-  return (
-    <span className="menu-wrap" ref={ref}>
-      <button className="btn" disabled={disabled} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        Reprocess <CaretDownIcon size={12} weight="bold" />
-      </button>
-      {open && (
-        <div className="menu" role="menu">
-          {REPROCESS_OPTIONS.map((o) => (
-            <button
-              key={o.step}
-              className="menu-item"
-              role="menuitem"
-              onClick={() => {
-                setOpen(false);
-                onSelect(o.step);
-              }}
-            >
-              <span>{o.label}</span>
-              <span className="menu-item-hint">{o.hint}</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </span>
-  );
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  return <>
+    <Button variant="outlined" disabled={disabled} aria-haspopup="menu" aria-expanded={!!anchor}
+      aria-controls={anchor ? "reprocess-menu" : undefined} onClick={(event) => setAnchor(event.currentTarget)}
+      endIcon={<CaretDownIcon size={12} weight="bold" />}>Reprocess</Button>
+    <Menu id="reprocess-menu" anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)}>
+      {REPROCESS_OPTIONS.map((option) => <MenuItem key={option.step} onClick={() => { setAnchor(null); onSelect(option.step); }}>
+        <ListItemText primary={option.label} secondary={option.hint} />
+      </MenuItem>)}
+    </Menu>
+  </>;
 }
 
 function EpisodeDescription({ html }: { html: string }) {
@@ -106,9 +83,9 @@ function EpisodeDescription({ html }: { html: string }) {
         dangerouslySetInnerHTML={{ __html: html }}
       />
       {overflowing && (
-        <button className="link-btn desc-toggle" onClick={() => setExpanded((e) => !e)}>
-          {expanded ? "Show less" : "Show more"}
-        </button>
+        <ActionButton className="link-btn desc-toggle" aria-expanded={expanded} onClick={() => setExpanded((e) => !e)}>
+          {expanded ? "Show less" : "Show more…"}
+        </ActionButton>
       )}
     </div>
   );
@@ -120,7 +97,7 @@ function JobRow({ job }: { job: JobOut }) {
   const hasDetail = !!job.log_text || Object.keys(metrics).length > 0 || !!job.error;
   return (
     <div className={`job-row job-${job.status}`}>
-      <button className="job-summary" onClick={() => hasDetail && setOpen((o) => !o)} disabled={!hasDetail}>
+      <ActionButton className="job-summary" onClick={() => hasDetail && setOpen((o) => !o)} disabled={!hasDetail}>
         <span className={`caret${open ? " caret-open" : ""}`}>{hasDetail ? <CaretRightIcon size={14} weight="bold" /> : null}</span>
         <span className="job-step">{job.step}</span>
         <span className={`job-status job-status-${job.status}`}>{job.status}</span>
@@ -129,11 +106,11 @@ function JobRow({ job }: { job: JobOut }) {
           {job.finished_at ? ` → ${formatDateTime(job.finished_at)}` : job.started_at ? " → running" : ""}
         </span>
         <span className="job-elapsed">{formatElapsed(job.started_at, job.finished_at)}</span>
-      </button>
+      </ActionButton>
       {job.error && !open && <div className="job-error-inline">{job.error}</div>}
       {open && (
         <div className="job-detail">
-          {job.error && <div className="inline-error">{job.error}</div>}
+          {job.error && <Alert severity="error">{job.error}</Alert>}
           {Object.keys(metrics).length > 0 && (
             <dl className="metrics-grid">
               {Object.entries(metrics).map(([k, v]) => (
@@ -210,7 +187,7 @@ function LlmCallRow({ call }: { call: LlmCallSummary }) {
   const responseFormat = detail ? describeResponseFormat(detail.params) : null;
   const paramBits: string[] = [];
   if (detail?.params) {
-    for (const key of ["temperature", "max_tokens"]) {
+    for (const key of ["temperature", "max_tokens", "reasoning_effort"]) {
       if (detail.params[key] != null) paramBits.push(`${key} ${String(detail.params[key])}`);
     }
     if (responseFormat) paramBits.push(`response_format: ${responseFormat}`);
@@ -218,10 +195,10 @@ function LlmCallRow({ call }: { call: LlmCallSummary }) {
 
   return (
     <div className="job-row">
-      <button className="job-summary" onClick={() => void toggle()}>
+      <ActionButton className="job-summary" onClick={() => void toggle()}>
         <span className={`caret${open ? " caret-open" : ""}`}><CaretRightIcon size={14} weight="bold" /></span>
-        <span className="job-step">{call.model}</span>
-        {outcome && <span className={`chip chip-tiny ${outcome.chip}`}>{outcome.label}</span>}
+        <span className="job-step">{call.phase} · {call.model}</span>
+        {outcome && <StatusLabel className={`chip chip-tiny ${outcome.chip}`}>{outcome.label}</StatusLabel>}
         <span className="job-times">
           {formatDateTime(call.created_at)}
           {call.provider ? ` · via ${call.provider}` : ` · ${call.url}`} ·{" "}
@@ -237,13 +214,18 @@ function LlmCallRow({ call }: { call: LlmCallSummary }) {
           )}
         </span>
         <span className="job-elapsed">{call.elapsed_s.toFixed(1)}s</span>
-      </button>
+      </ActionButton>
       {open && (
         <div className="job-detail">
-          {loading && <div className="loading loading-subtle">Loading call…</div>}
-          {error && <div className="inline-error">{error}</div>}
+          {loading && <LoadingState>Loading call…</LoadingState>}
+          {error && <Alert severity="error">{error}</Alert>}
           {detail && (
             <>
+              {detail.candidate_range && (
+                <div className="field-hint" style={{ margin: "10px 0 4px" }}>
+                  Initial candidate: {detail.candidate_range}s
+                </div>
+              )}
               {detail.events.length > 0 && (
                 <div style={{ margin: "10px 0 4px" }}>
                   <div className="field-label">events</div>
@@ -260,9 +242,9 @@ function LlmCallRow({ call }: { call: LlmCallSummary }) {
                   {responseFormat?.startsWith("json_schema") && (
                     <>
                       {" "}
-                      <button className="btn btn-small" onClick={() => setShowSchema((v) => !v)}>
+                      <ActionButton className="btn btn-small" onClick={() => setShowSchema((v) => !v)}>
                         {showSchema ? "Hide schema" : "Show schema"}
-                      </button>
+                      </ActionButton>
                     </>
                   )}
                 </div>
@@ -282,26 +264,26 @@ function LlmCallRow({ call }: { call: LlmCallSummary }) {
                 response
                 {(detail.reasoning != null || detail.response_raw != null) && (
                   <>
-                    <button
+                    <ActionButton
                       className="btn btn-small"
                       disabled={tab === "content"}
                       onClick={() => setTab("content")}
                     >
                       Content
-                    </button>
+                    </ActionButton>
                     {detail.reasoning != null && (
-                      <button
+                      <ActionButton
                         className="btn btn-small"
                         disabled={tab === "reasoning"}
                         onClick={() => setTab("reasoning")}
                       >
                         Reasoning
-                      </button>
+                      </ActionButton>
                     )}
                     {detail.response_raw != null && (
-                      <button className="btn btn-small" disabled={tab === "raw"} onClick={() => setTab("raw")}>
+                      <ActionButton className="btn btn-small" disabled={tab === "raw"} onClick={() => setTab("raw")}>
                         Raw
-                      </button>
+                      </ActionButton>
                     )}
                   </>
                 )}
@@ -341,14 +323,14 @@ function LlmCallsPanel({ episodeId }: { episodeId: string }) {
   };
 
   return (
-    <section className="panel collapsible">
-      <button className="panel-toggle" onClick={() => void toggle()} aria-expanded={open}>
+    <Paper component="section" variant="outlined" className="panel collapsible">
+      <ActionButton className="panel-toggle" onClick={() => void toggle()} aria-expanded={open}>
         <span className={`caret${open ? " caret-open" : ""}`}><CaretRightIcon size={14} weight="bold" /></span> LLM calls
-      </button>
+      </ActionButton>
       {open && (
         <div className="panel-body">
-          {loading && <div className="loading loading-subtle">Loading…</div>}
-          {error && <div className="inline-error">{error}</div>}
+          {loading && <LoadingState>Loading…</LoadingState>}
+          {error && <Alert severity="error">{error}</Alert>}
           {calls && calls.length === 0 && <div className="empty-small">No LLM calls recorded for this episode.</div>}
           {calls && calls.length > 0 && (
             <div className="jobs-list">
@@ -359,7 +341,7 @@ function LlmCallsPanel({ episodeId }: { episodeId: string }) {
           )}
         </div>
       )}
-    </section>
+    </Paper>
   );
 }
 
@@ -390,7 +372,7 @@ function RawTranscriptionCallRow({ call }: { call: RawTranscriptionCall }) {
   const multi = call.parts > 1;
   return (
     <div className="job-row">
-      <button className="job-summary" onClick={() => setOpen((o) => !o)}>
+      <ActionButton className="job-summary" onClick={() => setOpen((o) => !o)}>
         <span className={`caret${open ? " caret-open" : ""}`}><CaretRightIcon size={14} weight="bold" /></span>
         <span className="job-step">{multi ? `part ${call.part}/${call.parts}` : call.model}</span>
         <span className="job-times">
@@ -402,7 +384,7 @@ function RawTranscriptionCallRow({ call }: { call: RawTranscriptionCall }) {
           {segs ? `${segs.length} segments` : "unrecognized payload shape"}
         </span>
         <span className="job-elapsed">{call.elapsed_s.toFixed(1)}s</span>
-      </button>
+      </ActionButton>
       {open && (
         <div className="job-detail">
           {multi && (
@@ -412,9 +394,9 @@ function RawTranscriptionCallRow({ call }: { call: RawTranscriptionCall }) {
             </p>
           )}
           <div className="field-label" style={{ margin: "10px 0 4px" }}>
-            <button className="btn btn-small" onClick={() => setShowJson((v) => !v)}>
+            <ActionButton className="btn btn-small" onClick={() => setShowJson((v) => !v)}>
               {showJson ? "Show segments" : "Show raw JSON"}
-            </button>
+            </ActionButton>
           </div>
           {showJson || !segs ? (
             <CopyPre text={JSON.stringify(call.payload, null, 2)} />
@@ -469,10 +451,10 @@ function RawTranscriptionPanel({ episodeId }: { episodeId: string }) {
   };
 
   return (
-    <section className="panel collapsible">
-      <button className="panel-toggle" onClick={() => void toggle()} aria-expanded={open}>
+    <Paper component="section" variant="outlined" className="panel collapsible">
+      <ActionButton className="panel-toggle" onClick={() => void toggle()} aria-expanded={open}>
         <span className={`caret${open ? " caret-open" : ""}`}><CaretRightIcon size={14} weight="bold" /></span> Transcription calls
-      </button>
+      </ActionButton>
       {open && (
         <div className="panel-body">
           <p className="field-hint">
@@ -480,8 +462,8 @@ function RawTranscriptionPanel({ episodeId }: { episodeId: string }) {
             splitting, word-timestamp merging, and cue interleaving. The Transcript panel shows the cleaned, final
             version of the latest run.
           </p>
-          {loading && <div className="loading loading-subtle">Loading…</div>}
-          {error && <div className="inline-error">{error}</div>}
+          {loading && <LoadingState>Loading…</LoadingState>}
+          {error && <Alert severity="error">{error}</Alert>}
           {raw && raw.calls.length === 0 && <div className="empty-small">No transcription calls recorded.</div>}
           {raw && raw.calls.length > 0 && (
             <div className="jobs-list">
@@ -492,7 +474,7 @@ function RawTranscriptionPanel({ episodeId }: { episodeId: string }) {
           )}
         </div>
       )}
-    </section>
+    </Paper>
   );
 }
 
@@ -522,11 +504,12 @@ function TranscriptViewer({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [markerPositions, setMarkerPositions] = useState<number[]>([]);
   const pendingJumpRef = useRef<number | null>(null);
   const flashTimer = useRef<number | undefined>(undefined);
   const [flashIdx, setFlashIdx] = useState<number | null>(null);
-  // Position in the removed-block list for the prev/next ad buttons.
-  const [adIdx, setAdIdx] = useState<number | null>(null);
+  const [activeAdId, setActiveAdId] = useState<number | null>(null);
   // Two-click range selection for "mark as ad": first click anchors, second completes.
   const [anchor, setAnchor] = useState<number | null>(null);
   const [selEnd, setSelEnd] = useState<number | null>(null);
@@ -581,19 +564,57 @@ function TranscriptViewer({
     }
   };
 
-  const removed = segments.filter((s) => !s.kept);
-  const adBlocks = [...removed].sort((a, b) => a.start_s - b.start_s);
+  const adBlocks = useMemo(() => segments.filter((s) => !s.kept).sort((a, b) => a.start_s - b.start_s), [segments]);
+  const adIdx = adBlocks.findIndex((block) => block.id === activeAdId);
+  const showAdMarkers = adBlocks.length > 0 && !!transcript?.segments.length;
 
   // First transcript line still in play at time t (ad block starts are snapped
   // to line boundaries, so this lands on the block's first line).
-  const lineIndexForTime = (t: number): number => {
+  const lineIndexForTime = useCallback((t: number): number => {
     if (!transcript) return 0;
     const i = transcript.segments.findIndex((seg) => seg.end > t + 0.05);
     return i === -1 ? transcript.segments.length - 1 : i;
-  };
-  const jumpToLine = (i: number) => {
-    const el = listRef.current?.querySelector(`[data-line="${i}"]`);
-    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [transcript]);
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const content = contentRef.current;
+    if (!open || !showAdMarkers || !list || !content) return;
+    const measure = () => {
+      const height = list.clientHeight;
+      if (!height || !content.offsetHeight) return;
+      const positions = adBlocks.map((block) => {
+        const line = lineIndexForTime(block.start_s);
+        const row = content.querySelector<HTMLElement>(`[data-line="${line}"]`);
+        return ((row?.offsetTop ?? 0) / content.offsetHeight) * height;
+      });
+      // Keep closely spaced breaks individually clickable on the overview.
+      const spacing = Math.min(10, height / positions.length);
+      const inset = spacing / 2;
+      for (let i = 0; i < positions.length; i++) {
+        const min = i === 0 ? inset : positions[i - 1] + spacing;
+        const max = height - inset - (positions.length - i - 1) * spacing;
+        positions[i] = Math.min(max, Math.max(min, positions[i]));
+      }
+      setMarkerPositions(positions.map((position) => (position / height) * 100));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [adBlocks, cues, lineIndexForTime, open, showAdMarkers]);
+
+  const jumpToLine = (i: number, revealPanel = false) => {
+    const list = listRef.current;
+    const el = list?.querySelector<HTMLElement>(`[data-line="${i}"]`);
+    if (!list || !el) return;
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+    if (revealPanel) {
+      el.scrollIntoView({ block: "center", behavior });
+    } else {
+      const top = el.getBoundingClientRect().top - list.getBoundingClientRect().top - list.clientTop;
+      list.scrollTo({ top: list.scrollTop + top - (list.clientHeight - el.offsetHeight) / 2, behavior });
+    }
     setFlashIdx(i);
     window.clearTimeout(flashTimer.current);
     flashTimer.current = window.setTimeout(() => setFlashIdx(null), 1600);
@@ -612,29 +633,32 @@ function TranscriptViewer({
     if (pendingJumpRef.current == null || !open || !transcript) return;
     const t = pendingJumpRef.current;
     pendingJumpRef.current = null;
-    jumpToLine(lineIndexForTime(t));
+    jumpToLine(lineIndexForTime(t), true);
     // Keep the prev/next ad buttons in step: if the jump target is (inside) a
     // removed block, make it the current one. Otherwise reset the counter.
-    const i = adBlocks.findIndex((b) => t >= b.start_s - 0.05 && t < b.end_s);
-    setAdIdx(i === -1 ? null : i);
+    const block = adBlocks.find((b) => t >= b.start_s - 0.05 && t < b.end_s);
+    setActiveAdId(block?.id ?? null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jumpRequest, open, transcript]);
 
+  const jumpToAd = (block: SegmentOut) => {
+    setActiveAdId(block.id);
+    jumpToLine(lineIndexForTime(block.start_s));
+  };
   const stepAd = (dir: 1 | -1) => {
     if (adBlocks.length === 0) return;
     const next =
-      adIdx === null
+      adIdx === -1
         ? dir === 1
           ? 0
           : adBlocks.length - 1
         : (adIdx + dir + adBlocks.length) % adBlocks.length;
-    setAdIdx(next);
-    jumpToLine(lineIndexForTime(adBlocks[next].start_s));
+    jumpToAd(adBlocks[next]);
   };
   // Highlight only meaningful overlap. A sub-second sliver at a snapped cut
   // boundary shouldn't paint a whole line red.
   const inAd = (start: number, end: number) =>
-    removed.some((s) => {
+    adBlocks.some((s) => {
       const overlap = Math.min(end, s.end_s) - Math.max(start, s.start_s);
       return overlap > Math.min(0.5, (end - start) / 2);
     });
@@ -646,7 +670,7 @@ function TranscriptViewer({
     if (!words || words.length === 0) return null;
     const flags = words.map((w) => {
       const mid = (w.start + w.end) / 2;
-      return removed.some((s) => mid >= s.start_s && mid < s.end_s);
+      return adBlocks.some((s) => mid >= s.start_s && mid < s.end_s);
     });
     if (flags.every(Boolean) || !flags.some(Boolean)) return null;
     return flags;
@@ -668,14 +692,14 @@ function TranscriptViewer({
   };
 
   return (
-    <section className="panel collapsible">
-      <button className="panel-toggle" onClick={() => void toggle()} aria-expanded={open}>
+    <Paper component="section" variant="outlined" className="panel collapsible">
+      <ActionButton className="panel-toggle" onClick={() => void toggle()} aria-expanded={open}>
         <span className={`caret${open ? " caret-open" : ""}`}><CaretRightIcon size={14} weight="bold" /></span> Transcript
-      </button>
+      </ActionButton>
       {open && (
         <div className="panel-body">
-          {loading && <div className="loading">Loading transcript…</div>}
-          {error && <div className="inline-error">{error}</div>}
+          {loading && <LoadingState>Loading transcript…</LoadingState>}
+          {error && <Alert severity="error">{error}</Alert>}
           {transcript && (
             <>
               <div className="transcript-meta">
@@ -683,14 +707,14 @@ function TranscriptViewer({
                 {transcript.duration != null && <span>Duration: {formatDuration(transcript.duration)}</span>}
                 {adBlocks.length > 0 && (
                   <span className="ad-nav">
-                    <button className="btn btn-small" title="Jump to previous ad block" onClick={() => stepAd(-1)}>
+                    <ActionButton className="btn btn-small" title="Jump to previous ad block" onClick={() => stepAd(-1)}>
                       <CaretLeftIcon size={12} weight="bold" /> Prev ad
-                    </button>
-                    <button className="btn btn-small" title="Jump to next ad block" onClick={() => stepAd(1)}>
+                    </ActionButton>
+                    <ActionButton className="btn btn-small" title="Jump to next ad block" onClick={() => stepAd(1)}>
                       Next ad <CaretRightIcon size={12} weight="bold" />
-                    </button>
+                    </ActionButton>
                     <span>
-                      {adIdx !== null ? `${adIdx + 1} / ${adBlocks.length}` : `${adBlocks.length} ad block${adBlocks.length > 1 ? "s" : ""}`}
+                      {adIdx !== -1 ? `${adIdx + 1} / ${adBlocks.length}` : `${adBlocks.length} ad block${adBlocks.length > 1 ? "s" : ""}`}
                     </span>
                   </span>
                 )}
@@ -710,8 +734,8 @@ function TranscriptViewer({
                     const startS = transcript.segments[selRange[0]].start;
                     const endS = transcript.segments[selRange[1]].end;
                     const EPS = 0.5; // snapped cut boundaries vs raw line times drift by fractions of a second
-                    const contained = removed.some((s) => s.start_s <= startS + EPS && s.end_s >= endS - EPS);
-                    const overlapping = removed.some(
+                    const contained = adBlocks.some((s) => s.start_s <= startS + EPS && s.end_s >= endS - EPS);
+                    const overlapping = adBlocks.some(
                       (s) => Math.min(endS, s.end_s) - Math.max(startS, s.start_s) > EPS
                     );
                     const range = `${formatTimestamp(startS)}–${formatTimestamp(endS)}`;
@@ -725,26 +749,26 @@ function TranscriptViewer({
                               : `Mark ${range} as a missed ad?`}
                         </span>
                         {!contained && (
-                          <button
+                          <ActionButton
                             className="btn btn-small btn-primary"
                             disabled={marking}
                             onClick={() => void confirmMark(false)}
                           >
                             {marking ? "Marking…" : overlapping ? "Extend: mark as ad" : "Mark as ad"}
-                          </button>
+                          </ActionButton>
                         )}
                         {overlapping && (
-                          <button
+                          <ActionButton
                             className={`btn btn-small${contained ? " btn-primary" : ""}`}
                             disabled={marking}
                             onClick={() => void confirmMark(true)}
                           >
                             {marking ? "Marking…" : "Mark as not-an-ad"}
-                          </button>
+                          </ActionButton>
                         )}
-                        <button className="btn btn-small" disabled={marking} onClick={clearSelection}>
+                        <ActionButton className="btn btn-small" disabled={marking} onClick={clearSelection}>
                           Cancel
-                        </button>
+                        </ActionButton>
                       </>
                     );
                   })()}
@@ -763,67 +787,90 @@ function TranscriptViewer({
                       .join("\n")
                   }
                 />
-                <div className="transcript" ref={listRef}>
-                {(() => {
-                  // Cue rows are interleaved by time but stay non-clickable and
-                  // outside the index-based mark-ad selection, which addresses
-                  // transcript.segments positions only.
-                  const cueRow = (c: CueOut, key: string) => (
-                    <div key={key} className={`transcript-line transcript-cue${inAd(c.start, c.end) ? " transcript-ad" : ""}`}>
-                      <span className="transcript-time">
-                        [{formatTimestamp(c.start)}–{formatTimestamp(c.end)}]
-                      </span>{" "}
-                      [{CUE_LABELS[c.kind] ?? c.kind.toUpperCase()}] ({(c.end - c.start).toFixed(1)}s)
+                <div className="transcript-layout">
+                  <div className="transcript" ref={listRef}>
+                    <div className="transcript-content" ref={contentRef}>
+                      {(() => {
+                        // Cue rows are interleaved by time but stay non-clickable and
+                        // outside the index-based mark-ad selection, which addresses
+                        // transcript.segments positions only.
+                        const cueRow = (c: CueOut, key: string) => (
+                          <div key={key} className={`transcript-line transcript-cue${inAd(c.start, c.end) ? " transcript-ad" : ""}`}>
+                            <span className="transcript-time">
+                              [{formatTimestamp(c.start)}–{formatTimestamp(c.end)}]
+                            </span>{" "}
+                            [{CUE_LABELS[c.kind] ?? c.kind.toUpperCase()}] ({(c.end - c.start).toFixed(1)}s)
+                          </div>
+                        );
+                        const rows: ReactNode[] = [];
+                        let ci = 0;
+                        transcript.segments.forEach((seg, i) => {
+                          while (cues && ci < cues.length && cues[ci].start <= seg.start) {
+                            rows.push(cueRow(cues[ci], `c${ci}`));
+                            ci++;
+                          }
+                          const selected = selRange !== null && i >= selRange[0] && i <= selRange[1];
+                          const hit = inAd(seg.start, seg.end);
+                          const flags = hit ? removedWordFlags(seg.words) : null;
+                          const runs = flags ? wordRuns(seg.words!, flags) : null;
+                          const cls = `transcript-line${hit && !flags ? " transcript-ad" : ""}${
+                            selected ? " transcript-selected" : ""
+                          }${onMarkAd ? " transcript-clickable" : ""}${flashIdx === i ? " transcript-flash" : ""}`;
+                          rows.push(
+                            <div key={i} data-line={i} className={cls} onClick={() => clickLine(i)}>
+                              <span className="transcript-time">
+                                [{formatTimestamp(seg.start)}–{formatTimestamp(seg.end)}]
+                              </span>{" "}
+                              {seg.speaker ? <span className="transcript-speaker">{seg.speaker}:</span> : null}{" "}
+                              {runs
+                                ? runs.map((run, j) => (
+                                    <span
+                                      key={j}
+                                      className={run.ad ? "transcript-ad-words" : undefined}
+                                      title={run.ad ? `Cut ${formatTimestamp(run.start)}–${formatTimestamp(run.end)}` : undefined}
+                                    >
+                                      {run.text}
+                                      {j < runs.length - 1 ? " " : ""}
+                                    </span>
+                                  ))
+                                : seg.text}
+                            </div>
+                          );
+                        });
+                        while (cues && ci < cues.length) {
+                          rows.push(cueRow(cues[ci], `c${ci}`));
+                          ci++;
+                        }
+                        return rows;
+                      })()}
                     </div>
-                  );
-                  const rows: ReactNode[] = [];
-                  let ci = 0;
-                  transcript.segments.forEach((seg, i) => {
-                    while (cues && ci < cues.length && cues[ci].start <= seg.start) {
-                      rows.push(cueRow(cues[ci], `c${ci}`));
-                      ci++;
-                    }
-                    const selected = selRange !== null && i >= selRange[0] && i <= selRange[1];
-                    const hit = inAd(seg.start, seg.end);
-                    const flags = hit ? removedWordFlags(seg.words) : null;
-                    const runs = flags ? wordRuns(seg.words!, flags) : null;
-                    const cls = `transcript-line${hit && !flags ? " transcript-ad" : ""}${
-                      selected ? " transcript-selected" : ""
-                    }${onMarkAd ? " transcript-clickable" : ""}${flashIdx === i ? " transcript-flash" : ""}`;
-                    rows.push(
-                      <div key={i} data-line={i} className={cls} onClick={() => clickLine(i)}>
-                        <span className="transcript-time">
-                          [{formatTimestamp(seg.start)}–{formatTimestamp(seg.end)}]
-                        </span>{" "}
-                        {seg.speaker ? <span className="transcript-speaker">{seg.speaker}:</span> : null}{" "}
-                        {runs
-                          ? runs.map((run, j) => (
-                              <span
-                                key={j}
-                                className={run.ad ? "transcript-ad-words" : undefined}
-                                title={run.ad ? `Cut ${formatTimestamp(run.start)}–${formatTimestamp(run.end)}` : undefined}
-                              >
-                                {run.text}
-                                {j < runs.length - 1 ? " " : ""}
-                              </span>
-                            ))
-                          : seg.text}
-                      </div>
-                    );
-                  });
-                  while (cues && ci < cues.length) {
-                    rows.push(cueRow(cues[ci], `c${ci}`));
-                    ci++;
-                  }
-                  return rows;
-                })()}
+                  </div>
+                  {showAdMarkers && (
+                    <div className="transcript-ad-overview" role="group" aria-label="Ad locations in transcript">
+                      {markerPositions.length === adBlocks.length && adBlocks.map((block, index) => {
+                        const label = `Jump to ad ${index + 1}, ${formatTimestamp(block.start_s)}–${formatTimestamp(block.end_s)}`;
+                        return (
+                          <button
+                            key={block.id}
+                            type="button"
+                            className="transcript-ad-marker"
+                            style={{ top: `${markerPositions[index]}%`, height: `min(10px, ${100 / adBlocks.length}%)` }}
+                            aria-label={label}
+                            aria-current={activeAdId === block.id ? "true" : undefined}
+                            title={label}
+                            onClick={() => jumpToAd(block)}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
             </>
           )}
         </div>
       )}
-    </section>
+    </Paper>
   );
 }
 
@@ -849,6 +896,10 @@ export function EpisodeDetailPage() {
     () => api.getEpisode(id!),
     [id],
     { intervalMs: processing || locallyActive ? 5000 : 0 }
+  );
+  const { data: feed } = useAsyncData<FeedOut | null>(
+    () => ep ? api.getFeed(ep.feed_id) : Promise.resolve(null),
+    [ep?.feed_id]
   );
   useEffect(() => {
     if (!ep) return;
@@ -924,16 +975,16 @@ export function EpisodeDetailPage() {
   if (error && !ep) {
     return (
       <div className="page">
-        <div className="inline-error">{error}</div>
-        <Link to="/" className="btn">
+        <Alert severity="error">{error}</Alert>
+        <Button component={Link} to="/" variant="outlined">
           <ArrowLeftIcon size={15} /> Back to podcasts
-        </Link>
+        </Button>
       </div>
     );
   }
-  if (!ep) return <div className="page loading">Loading episode…</div>;
+  if (!ep) return <LoadingState className="page">Loading episode…</LoadingState>;
 
-  const canProcess = ["skipped", "discovered", "expired"].includes(ep.status);
+  const canProcess = !ep.excluded_by && ["skipped", "discovered", "expired"].includes(ep.status);
   const removedSegments = ep.segments.filter((s) => !s.kept);
 
   return (
@@ -945,12 +996,16 @@ export function EpisodeDetailPage() {
       <header className="episode-header">
         <h1>{ep.title}</h1>
         <div className="detail-stats">
-          <StatusChip status={ep.status} />
+          <StatusChip status={ep.status} excludedBy={ep.excluded_by} />
           <span>Published {formatDate(ep.published_at)}</span>
           {ep.retry_count > 0 && <span>{ep.retry_count} retries</span>}
         </div>
+        {ep.excluded_by && <Alert severity="info">Excluded because the title contains "{ep.excluded_by}". Change the exclusion phrases in <Link to={`/podcasts/${ep.feed_id}`}>Feed settings</Link> to allow this episode.</Alert>}
         {ep.status === "failed" && ep.status_detail && (
-          <div className="inline-error">{ep.status_detail}</div>
+          <Alert severity="error">{ep.status_detail}</Alert>
+        )}
+        {ep.status === "waiting_quota" && ep.status_detail && (
+          <p className="field-hint">{ep.status_detail}</p>
         )}
         <div className="stat-row">
           <div className="stat">
@@ -968,31 +1023,31 @@ export function EpisodeDetailPage() {
         </div>
         <div className="detail-actions">
           {canProcess && (
-            <button className="btn btn-primary" disabled={busy} onClick={() => void run("Process", () => api.processEpisode(ep.id))}>
+            <ActionButton className="btn btn-primary" disabled={busy} onClick={() => void run("Process", () => api.processEpisode(ep.id))}>
               Process
-            </button>
+            </ActionButton>
           )}
-          {ep.status === "failed" && (
+          {ep.status === "failed" && !ep.excluded_by && (
             <>
-              <button className="btn btn-primary" disabled={busy} onClick={() => void run("Retry", () => api.retryEpisode(ep.id))}>
+              <ActionButton className="btn btn-primary" disabled={busy} onClick={() => void run("Retry", () => api.retryEpisode(ep.id))}>
                 Retry
-              </button>
-              <button className="btn" disabled={busy} onClick={() => void dismiss()} title="Give up on this episode: mark it skipped so it stops alerting">
+              </ActionButton>
+              <ActionButton className="btn" disabled={busy} onClick={() => void dismiss()} title="Give up on this episode: mark it skipped so it stops alerting">
                 Dismiss
-              </button>
+              </ActionButton>
             </>
           )}
-          {ep.status === "processed" && (
-            <a className="btn" href={`/api/episodes/${ep.id}/download`} download>
+          {ep.status === "processed" && !ep.excluded_by && (
+            <DownloadButton className="btn" href={`/api/episodes/${ep.id}/download`} download>
               Download MP3
-            </a>
+            </DownloadButton>
           )}
           {ep.has_original && (
-            <a className="btn" href={`/api/episodes/${ep.id}/download-original`} download title="Download the unmodified source audio (kept originals)">
+            <DownloadButton className="btn" href={`/api/episodes/${ep.id}/download-original`} download title="Download the unmodified source audio (kept originals)">
               Download original
-            </a>
+            </DownloadButton>
           )}
-          {ep.status === "processed" && (
+          {ep.status === "processed" && !ep.excluded_by && (
             <ReprocessMenu
               disabled={busy}
               onSelect={(step) => {
@@ -1005,99 +1060,105 @@ export function EpisodeDetailPage() {
       </header>
 
       {ep.description_html && (
-        <section className="panel">
+        <Paper component="section" variant="outlined" className="panel">
           <EpisodeDescription html={ep.description_html} />
-        </section>
+        </Paper>
       )}
 
-      <section className="panel">
-        <h2 className="panel-title">Jobs</h2>
+      <Paper component="section" variant="outlined" className="panel">
+        <h2 className="panel-title">Processing progress</h2>
+        <EpisodeProgress episode={ep} whitelisted={feed?.whitelisted ?? false} />
+      </Paper>
+
+      <Paper component="section" variant="outlined" className="panel">
+        <h2 className="panel-title">Step logs</h2>
+        <p className="field-hint">The latest attempt for each step. Expand a step to see its logs.</p>
         {ep.jobs.length === 0 ? (
           <div className="empty-small">No jobs yet.</div>
         ) : (
           <div className="jobs-list">
-            {ep.jobs.map((j) => (
+            {latestStepJobs(ep.jobs).map((j) => (
               <JobRow key={j.id} job={j} />
             ))}
           </div>
         )}
-      </section>
+      </Paper>
 
-      <section className="panel">
+      <Paper component="section" variant="outlined" className="panel">
         <h2 className="panel-title">Detected segments</h2>
         <p className="field-hint">
-          Corrections are training signal: they feed the podcast's "Distill hints" step but never re-cut existing
-          audio.
+          Corrections are saved for the podcast's "Distill hints" step. To apply your selections to this
+          episode's audio, choose Reprocess → Re-remove ads.
         </p>
         {ep.segments.length === 0 ? (
           <div className="empty-small">No segments detected.</div>
         ) : (
           <div className="table-scroll">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Range</th>
-                  <th>Duration</th>
-                  <th>Category</th>
-                  <th>Confidence</th>
-                  <th>Reason</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
+            <Table className="data-table">
+              <TableHead>
+                <TableRow>
+                  <TableCell>Range</TableCell>
+                  <TableCell>Duration</TableCell>
+                  <TableCell>Category</TableCell>
+                  <TableCell>Confidence</TableCell>
+                  <TableCell>Reason</TableCell>
+                  <TableCell></TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
                 {ep.segments.map((s) => (
-                  <tr key={s.id} className={s.kept ? "segment-kept" : undefined}>
-                    <td className="cell-nowrap">
+                  <TableRow key={s.id} className={s.kept ? "segment-kept" : undefined}>
+                    <TableCell className="cell-nowrap">
                       {ep.has_transcript ? (
-                        <button
+                        <ActionButton
                           className="link-btn"
                           title="Show this segment in the transcript"
                           onClick={() => jumpToTranscript(s.start_s)}
                         >
                           {formatTimestamp(s.start_s)} – {formatTimestamp(s.end_s)}
-                        </button>
+                        </ActionButton>
                       ) : (
                         <>
                           {formatTimestamp(s.start_s)} – {formatTimestamp(s.end_s)}
                         </>
                       )}
-                    </td>
-                    <td className="cell-nowrap">{formatDuration(s.end_s - s.start_s)}</td>
-                    <td>
-                      <span className={`chip chip-tiny ${CATEGORY_CLASS[s.category] ?? "chip-gray"}`}>
+                    </TableCell>
+                    <TableCell className="cell-nowrap">{formatDuration(s.end_s - s.start_s)}</TableCell>
+                    <TableCell>
+                      <StatusLabel className={`chip chip-tiny ${CATEGORY_CLASS[s.category] ?? "chip-gray"}`}>
                         {s.category}
-                      </span>
-                      {s.source === "manual" && <span className="chip chip-tiny chip-blue">manual</span>}
-                      {s.kept && <span className="chip chip-tiny chip-dim">not an ad</span>}
-                    </td>
-                    <td className="cell-nowrap">{Math.round(s.confidence * 100)}%</td>
-                    <td className="cell-reason">{s.reason ?? "-"}</td>
-                    <td className="cell-action">
+                      </StatusLabel>
+                      {s.source === "manual" && <StatusLabel className="chip chip-tiny chip-blue">manual</StatusLabel>}
+                      {s.kept && <StatusLabel className="chip chip-tiny chip-dim">not an ad</StatusLabel>}
+                    </TableCell>
+                    <TableCell className="cell-nowrap">{Math.round(s.confidence * 100)}%</TableCell>
+                    <TableCell className="cell-reason">{s.reason ?? "-"}</TableCell>
+                    <TableCell className="cell-action">
                       {s.source === "llm" ? (
-                        <button
+                        <ActionButton
                           className="btn btn-small"
                           disabled={busy}
                           onClick={() => void correctSegment(s.id, !s.kept)}
                         >
                           {s.kept ? "Undo" : "Not an ad"}
-                        </button>
+                        </ActionButton>
                       ) : (
-                        <button
+                        <ActionButton
                           className="btn btn-small"
                           disabled={busy}
                           onClick={() => void removeManualSegment(s.id)}
                         >
                           Remove
-                        </button>
+                        </ActionButton>
                       )}
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
         )}
-      </section>
+      </Paper>
 
       {ep.has_raw_transcript && <RawTranscriptionPanel episodeId={String(ep.id)} />}
 
@@ -1112,7 +1173,7 @@ export function EpisodeDetailPage() {
           jumpRequest={jump}
         />
       )}
-      {loading && <div className="loading loading-subtle">Refreshing…</div>}
+      {loading && <LoadingState>Refreshing…</LoadingState>}
     </div>
   );
 }

@@ -1,0 +1,1 @@
+- Verify candidate commercial ads in a focused second pass before cutting audio. Uncertain results are discarded, and the verifier can correct ad boundaries.

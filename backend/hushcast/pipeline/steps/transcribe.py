@@ -8,10 +8,10 @@ from pathlib import Path
 
 from ...audio import ffmpeg
 from ...db import session_factory
-from ...models import TranscriptionCall, utcnow
+from ...models import Job, TranscriptionCall, utcnow
 from ...transcription import sentences
 from ...transcription.base import Transcript, TranscriptionProvider
-from ...transcription.openai_compat import build_transcriber
+from ...transcription.openai_compat import OpenAICompatTranscriber, build_transcriber
 from ..context import EpisodeContext
 
 # Split ratio kept below 1.0 to give slack for opus/ogg container overhead so
@@ -93,6 +93,9 @@ async def _transcribe_in_parts(
     try:
         transcripts = []
         for i, part in enumerate(parts):
+            if isinstance(transcriber, OpenAICompatTranscriber):
+                transcriber.progress_part = i + 1
+                transcriber.progress_parts = len(parts)
             part_started = time.monotonic()
             transcripts.append(await transcriber.transcribe(part.path))
             _record_raw_call(
@@ -141,6 +144,17 @@ async def run(ctx: EpisodeContext) -> None:
         upload_path = small
 
     transcriber = build_transcriber(ctx.settings)
+    if isinstance(transcriber, OpenAICompatTranscriber):
+        async def report_progress(progress: dict) -> None:
+            progress.update(part=getattr(transcriber, "progress_part", 1), parts=getattr(transcriber, "progress_parts", 1))
+            ctx.metrics["transcription_progress"] = progress
+            if ctx.progress_job_id is not None:
+                async with session_factory()() as session:
+                    job = await session.get(Job, ctx.progress_job_id)
+                    if job is not None and job.status == "running":
+                        job.metrics_json = json.dumps(ctx.metrics)
+                        await session.commit()
+        transcriber.progress_callback = report_progress
     started = time.monotonic()
     upload_size = upload_path.stat().st_size
     raw_calls: list[dict] = []
@@ -156,6 +170,11 @@ async def run(ctx: EpisodeContext) -> None:
         )
         if raw_calls[-1]["audio_s"] is None:
             raw_calls[-1]["audio_s"] = transcript.duration
+    warnings = [str(warning) for call in raw_calls if isinstance(call.get('payload'), dict)
+                for warning in call['payload'].get('warnings', [])]
+    if warnings:
+        ctx.metrics['transcription_warning_count'] = len(warnings)
+        ctx.log.extend(f'Transcription note: {warning}' for warning in warnings)
     elapsed = time.monotonic() - started
     if not transcript.segments:
         raise RuntimeError("transcription returned no segments")

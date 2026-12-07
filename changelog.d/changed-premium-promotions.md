@@ -1,0 +1,1 @@
+- Remove paid premium and membership sales pitches for the current podcast, including offers whose names were misspelled in the transcript. Whole-episode detection now uses podcast-specific detection hints.

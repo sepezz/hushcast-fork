@@ -3,6 +3,7 @@
 Requires ffmpeg. Exercises: add feed -> initial poll -> download -> transcribe
 -> detect -> cut -> finalize -> served RSS + byte-range audio.
 """
+import json
 import shutil
 import socket
 import subprocess
@@ -61,12 +62,23 @@ def make_stub_app(audio_path) -> FastAPI:
             {"id": i, "start": i * 5.0, "end": (i + 1) * 5.0, "text": f"spoken line {i}"}
             for i in range(12)
         ]
+        segments[2]["text"] = "This episode is sponsored by Example."
+        segments[3]["text"] = "Use promo code STUB at example.com for a discount."
         return {"language": "en", "duration": 60.0, "segments": segments}
 
     @app.post("/v1/chat/completions")
     async def chat(body: dict):
         system = body["messages"][0]["content"]
-        if "distill" in system.lower() or "corrections" in system.lower():
+        schema_name = body.get("response_format", {}).get("json_schema", {}).get("name")
+        if schema_name == "commercial_ad_verification":
+            content = json.dumps({
+                "is_commercial_ad": True,
+                "confidence": 0.97,
+                "start_line_id": "L003",
+                "end_line_id": "L004",
+                "reason": "paid sponsor message with a promo code",
+            })
+        elif "distill" in system.lower() or "corrections" in system.lower():
             content = (
                 '{"feed_hints": ["the host reads sponsor spots with a promo code"], '
                 '"global_hints": ["segments with promo codes are sponsorships"]}'
@@ -76,7 +88,10 @@ def make_stub_app(audio_path) -> FastAPI:
                 '{"segments": [{"start": 10.0, "end": 20.0, "category": "sponsor", '
                 '"confidence": 0.95, "reason": "promo code read"}]}'
             )
-        return {"choices": [{"message": {"role": "assistant", "content": content}}]}
+        return {"choices": [{
+            "message": {"role": "assistant", "content": content},
+            "finish_reason": "stop",
+        }]}
 
     return app
 
@@ -166,12 +181,17 @@ def test_full_pipeline(stub_server, tmp_path_factory, monkeypatch):
 
         # LLM call audit trail
         calls = client.get(f"/api/episodes/{episode['id']}/llm-calls").json()
-        assert len(calls) == 1
-        assert calls[0]["model"] == "stub-model"
+        assert len(calls) == 2
+        assert [call["phase"] for call in calls] == ["candidate detection", "candidate verification"]
+        assert all(call["model"] == "stub-model" for call in calls)
         call = client.get(f"/api/llm-calls/{calls[0]['id']}").json()
         assert call["messages"][0]["role"] == "system"
         assert "spoken line" in call["messages"][1]["content"]
         assert "sponsor" in call["response"]
+        verified_call = client.get(f"/api/llm-calls/{calls[1]['id']}").json()
+        decision = json.loads(verified_call["response"])
+        assert decision["is_commercial_ad"] is True
+        assert (decision["start_line_id"], decision["end_line_id"]) == ("L003", "L004")
 
         # a range fully inside the detected 10-20s segment is rejected as "missed ad"...
         r = client.post(f"/api/episodes/{episode['id']}/segments", json={"start_s": 12.0, "end_s": 18.0})

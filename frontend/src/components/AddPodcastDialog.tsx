@@ -1,3 +1,6 @@
+import { StatusLabel } from "./ui";
+import { ActionButton, Input, TextArea } from "./ui";
+import { Alert } from "@mui/material";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { MagnifyingGlassIcon, MicrophoneIcon } from "@phosphor-icons/react";
 import { api, ApiError, type FeedOut, type SearchResult } from "../api/client";
@@ -39,8 +42,8 @@ function ResultRow({
       <div className="search-body">
         <div className="search-title-row">
           <span className="search-title" title={result.title}>{result.title}</span>
-          {result.explicit && <span className="chip chip-gray chip-tiny">explicit</span>}
-          {result.already_added && <span className="chip chip-green chip-tiny">added</span>}
+          {result.explicit && <StatusLabel className="chip chip-gray chip-tiny">explicit</StatusLabel>}
+          {result.already_added && <StatusLabel className="chip chip-green chip-tiny">added</StatusLabel>}
         </div>
         <div className="search-meta">
           {[result.author, result.genre].filter(Boolean).join(" · ")}
@@ -140,9 +143,9 @@ export function AddPodcastDialog({ onClose, onAdded }: { onClose: () => void; on
   };
 
   return (
-    <Modal title="Add podcast" onClose={onClose}>
+    <Modal title="Add podcast" onClose={onClose} className="add-podcast-dialog">
       <form onSubmit={submit} className="form-stack">
-        {error && <div className="inline-error">{error}</div>}
+        {error && <Alert severity="error">{error}</Alert>}
 
         {picked ? (
           <div className="field">
@@ -150,9 +153,9 @@ export function AddPodcastDialog({ onClose, onAdded }: { onClose: () => void; on
             <ResultRow result={picked} selected />
             <div className="search-picked-actions">
               <span className="search-picked-url" title={picked.feed_url}>{picked.feed_url}</span>
-              <button type="button" className="btn btn-small" onClick={changePick} disabled={busy}>
+              <ActionButton type="button" className="btn btn-small" onClick={changePick} disabled={busy}>
                 Change
-              </button>
+              </ActionButton>
             </div>
           </div>
         ) : (
@@ -160,7 +163,7 @@ export function AddPodcastDialog({ onClose, onAdded }: { onClose: () => void; on
             <span className="field-label">Search by name, or paste an RSS feed URL</span>
             <div className="search-input-wrap">
               <MagnifyingGlassIcon size={15} className="search-input-icon" />
-              <input
+              <Input
                 ref={inputRef}
                 type="text"
                 value={query}
@@ -177,9 +180,9 @@ export function AddPodcastDialog({ onClose, onAdded }: { onClose: () => void; on
         {!picked && !isUrl && trimmed.length >= MIN_QUERY_CHARS && (
           <div className="search-results" aria-live="polite">
             {searchError && (
-              <div className="inline-error">
+              <Alert severity="error">
                 {searchError}. You can still paste the RSS URL directly.
-              </div>
+              </Alert>
             )}
             {!searchError && searching && !results && <div className="search-status">Searching…</div>}
             {!searchError && results && results.length === 0 && (
@@ -200,12 +203,12 @@ export function AddPodcastDialog({ onClose, onAdded }: { onClose: () => void; on
         {(picked || isUrl) && (
           <>
             <label className="field field-inline">
-              <input type="checkbox" checked={whitelisted} onChange={(e) => setWhitelisted(e.target.checked)} />
+              <Input type="checkbox" checked={whitelisted} onChange={(e) => setWhitelisted(e.target.checked)} />
               <span>Whitelisted (pass episodes through without ad removal)</span>
             </label>
             <label className="field">
               <span className="field-label">Detection hints (optional)</span>
-              <textarea
+              <TextArea
                 rows={3}
                 value={hints}
                 onChange={(e) => setHints(e.target.value)}
@@ -216,12 +219,12 @@ export function AddPodcastDialog({ onClose, onAdded }: { onClose: () => void; on
         )}
 
         <div className="modal-actions">
-          <button type="button" className="btn" onClick={onClose} disabled={busy}>
+          <ActionButton type="button" className="btn" onClick={onClose} disabled={busy}>
             Cancel
-          </button>
-          <button type="submit" className="btn btn-primary" disabled={busy || !feedUrl}>
+          </ActionButton>
+          <ActionButton type="submit" className="btn btn-primary" disabled={busy || !feedUrl}>
             {busy ? "Adding…" : "Add podcast"}
-          </button>
+          </ActionButton>
         </div>
       </form>
     </Modal>

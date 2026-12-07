@@ -1,3 +1,5 @@
+import { Paper, LinearProgress, Table, TableHead, TableBody, TableRow, TableCell, MenuItem } from "@mui/material";
+import { ActionButton, Input, SelectInput } from "../components/ui";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type SystemAlert } from "../api/client";
@@ -25,7 +27,7 @@ function AlertRow({ alert, onDismissFailed }: { alert: SystemAlert; onDismissFai
       <span className={`alert-dot alert-${alert.severity}`} />
       <span>{alert.message}</span>
       {alert.kind === "failed_episodes" && onDismissFailed && (
-        <button
+        <ActionButton
           className="btn btn-small alert-action"
           title="Give up on these episodes: mark them skipped so they stop alerting"
           onClick={(e) => {
@@ -36,7 +38,7 @@ function AlertRow({ alert, onDismissFailed }: { alert: SystemAlert; onDismissFai
           }}
         >
           Dismiss all
-        </button>
+        </ActionButton>
       )}
     </>
   );
@@ -139,19 +141,19 @@ export function SystemPage() {
       </div>
 
       {alerts && alerts.length > 0 ? (
-        <section className="panel panel-alerts">
+        <Paper component="section" variant="outlined" className="panel panel-alerts">
           <h2 className="panel-title">Alerts</h2>
           {alerts.map((a, i) => (
             <AlertRow key={`${a.kind}-${i}`} alert={a} onDismissFailed={setConfirmDismiss} />
           ))}
-        </section>
+        </Paper>
       ) : alerts ? (
-        <section className="panel">
+        <Paper component="section" variant="outlined" className="panel">
           <div className="alert-row alert-ok">
             <span className="alert-dot alert-good" />
             <span>All good, no alerts.</span>
           </div>
-        </section>
+        </Paper>
       ) : null}
 
       {confirmDismiss && (
@@ -196,34 +198,34 @@ export function SystemPage() {
           </div>
 
           {stats.top_feeds.length > 0 ? (
-            <section className="panel">
+            <Paper component="section" variant="outlined" className="panel">
               <h2 className="panel-title">Most ad-heavy podcasts</h2>
-              <table className="sys-table">
-                <thead>
-                  <tr>
-                    <th>Podcast</th>
-                    <th className="num">Episodes</th>
-                    <th className="num">Ads removed</th>
-                    <th className="num">Ad share</th>
-                  </tr>
-                </thead>
-                <tbody>
+              <Table className="sys-table">
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Podcast</TableCell>
+                    <TableCell className="num">Episodes</TableCell>
+                    <TableCell className="num">Ads removed</TableCell>
+                    <TableCell className="num">Ad share</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
                   {stats.top_feeds.map((f) => (
-                    <tr key={f.feed_id}>
-                      <td>
+                    <TableRow key={f.feed_id}>
+                      <TableCell data-label="Podcast">
                         <Link to={`/podcasts/${f.feed_id}`}>{f.title || `Feed ${f.feed_id}`}</Link>
-                      </td>
-                      <td className="num">{f.episodes}</td>
-                      <td className="num">{formatDuration(f.ad_seconds)}</td>
-                      <td className="num">{f.ad_pct.toFixed(1)}%</td>
-                    </tr>
+                      </TableCell>
+                      <TableCell className="num" data-label="Episodes">{f.episodes}</TableCell>
+                      <TableCell className="num" data-label="Ads removed">{formatDuration(f.ad_seconds)}</TableCell>
+                      <TableCell className="num" data-label="Ad share">{f.ad_pct.toFixed(1)}%</TableCell>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
-            </section>
+                </TableBody>
+              </Table>
+            </Paper>
           ) : null}
 
-          <section className="panel">
+          <Paper component="section" variant="outlined" className="panel">
             <h2 className="panel-title">Transcription usage</h2>
             {stats.transcription.total.calls === 0 ? (
               <p className="empty-small">No transcription calls recorded yet.</p>
@@ -237,35 +239,35 @@ export function SystemPage() {
                     ? ` · ${formatSpeed(stats.transcription.total.audio_s, stats.transcription.total.elapsed_s)} realtime`
                     : ""}
                 </p>
-                <table className="sys-table">
-                  <thead>
-                    <tr>
-                      <th>Model</th>
-                      <th>Provider</th>
-                      <th className="num">Calls</th>
-                      <th className="num">Audio</th>
-                      <th className="num">Time</th>
-                      <th className="num">Speed</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                <Table className="sys-table">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Model</TableCell>
+                      <TableCell>Provider</TableCell>
+                      <TableCell className="num">Calls</TableCell>
+                      <TableCell className="num">Audio</TableCell>
+                      <TableCell className="num">Time</TableCell>
+                      <TableCell className="num">Speed</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
                     {stats.transcription.by_model.map((m) => (
-                      <tr key={`${m.provider}/${m.model}`}>
-                        <td className="mono">{m.model}</td>
-                        <td>{m.provider}</td>
-                        <td className="num">{formatCount(m.calls)}</td>
-                        <td className="num">{formatDuration(m.audio_s)}</td>
-                        <td className="num">{formatDuration(m.elapsed_s)}</td>
-                        <td className="num">{formatSpeed(m.audio_s, m.elapsed_s) ?? "-"}</td>
-                      </tr>
+                      <TableRow key={`${m.provider}/${m.model}`}>
+                        <TableCell className="mono" data-label="Model">{m.model}</TableCell>
+                        <TableCell data-label="Provider">{m.provider}</TableCell>
+                        <TableCell className="num" data-label="Calls">{formatCount(m.calls)}</TableCell>
+                        <TableCell className="num" data-label="Audio">{formatDuration(m.audio_s)}</TableCell>
+                        <TableCell className="num" data-label="Time">{formatDuration(m.elapsed_s)}</TableCell>
+                        <TableCell className="num" data-label="Speed">{formatSpeed(m.audio_s, m.elapsed_s) ?? "-"}</TableCell>
+                      </TableRow>
                     ))}
-                  </tbody>
-                </table>
+                  </TableBody>
+                </Table>
               </>
             )}
-          </section>
+          </Paper>
 
-          <section className="panel">
+          <Paper component="section" variant="outlined" className="panel">
             <h2 className="panel-title">Ad-detection LLM usage</h2>
             {stats.llm.total.calls === 0 ? (
               <p className="empty-small">No LLM calls recorded yet.</p>
@@ -277,41 +279,41 @@ export function SystemPage() {
                   {formatTokens(stats.llm.total.completion_tokens)} out ·{" "}
                   {formatDuration(stats.llm.total.elapsed_s)} total time
                 </p>
-                <table className="sys-table">
-                  <thead>
-                    <tr>
-                      <th>Model</th>
-                      <th>Provider</th>
-                      <th className="num">Calls</th>
-                      <th className="num">Tokens in</th>
-                      <th className="num">Tokens out</th>
-                      <th className="num">Time</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                <Table className="sys-table">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Model</TableCell>
+                      <TableCell>Provider</TableCell>
+                      <TableCell className="num">Calls</TableCell>
+                      <TableCell className="num">Tokens in</TableCell>
+                      <TableCell className="num">Tokens out</TableCell>
+                      <TableCell className="num">Time</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
                     {stats.llm.by_model.map((m) => (
-                      <tr key={`${m.provider}/${m.model}`}>
-                        <td className="mono">{m.model}</td>
-                        <td>{m.provider}</td>
-                        <td className="num">{formatCount(m.calls)}</td>
-                        <td className="num">{formatTokens(m.prompt_tokens)}</td>
-                        <td className="num">{formatTokens(m.completion_tokens)}</td>
-                        <td className="num">{formatDuration(m.elapsed_s)}</td>
-                      </tr>
+                      <TableRow key={`${m.provider}/${m.model}`}>
+                        <TableCell className="mono" data-label="Model">{m.model}</TableCell>
+                        <TableCell data-label="Provider">{m.provider}</TableCell>
+                        <TableCell className="num" data-label="Calls">{formatCount(m.calls)}</TableCell>
+                        <TableCell className="num" data-label="Tokens in">{formatTokens(m.prompt_tokens)}</TableCell>
+                        <TableCell className="num" data-label="Tokens out">{formatTokens(m.completion_tokens)}</TableCell>
+                        <TableCell className="num" data-label="Time">{formatDuration(m.elapsed_s)}</TableCell>
+                      </TableRow>
                     ))}
-                  </tbody>
-                </table>
+                  </TableBody>
+                </Table>
                 <p className="field-hint">
                   Token counts depend on the provider reporting usage. Some local servers omit it.
                 </p>
               </>
             )}
-          </section>
+          </Paper>
         </>
       ) : null}
 
       <div className="sys-columns">
-        <section className="panel">
+        <Paper component="section" variant="outlined" className="panel">
           <h2 className="panel-title">Environment</h2>
           {info ? (
             <dl className="kv-list">
@@ -333,16 +335,16 @@ export function SystemPage() {
                     <span className="field-hint">set by HUSHCAST_LOG_LEVEL</span>
                   </>
                 ) : (
-                  <select
-                    value={serverLogLevel ?? info.log_level}
+                  <SelectInput
+                    aria-label="Server log level" value={serverLogLevel ?? info.log_level}
                     onChange={(e) => changeServerLogLevel(e.target.value)}
                   >
                     {LOG_LEVELS.map((l) => (
-                      <option key={l} value={l}>
+                      <MenuItem key={l} value={l}>
                         {l}
-                      </option>
+                      </MenuItem>
                     ))}
-                  </select>
+                  </SelectInput>
                 )}
               </dd>
               <dt>Public URL</dt>
@@ -376,9 +378,9 @@ export function SystemPage() {
           ) : (
             <p className="loading-subtle">Loading…</p>
           )}
-        </section>
+        </Paper>
 
-        <section className="panel">
+        <Paper component="section" variant="outlined" className="panel">
           <h2 className="panel-title">Storage</h2>
           {storage ? (
             <>
@@ -388,12 +390,8 @@ export function SystemPage() {
                     <span className="vol-name">{v.name}</span>
                     <span className="vol-free">{formatBytes(v.free_bytes)} free of {formatBytes(v.total_bytes)}</span>
                   </div>
-                  <div className="vol-bar">
-                    <div
-                      className="vol-bar-used"
-                      style={{ width: `${Math.min(100, (v.used_bytes / v.total_bytes) * 100)}%` }}
-                    />
-                  </div>
+                  <LinearProgress variant="determinate" aria-label={`${v.name} storage used`}
+                    value={Math.min(100, (v.used_bytes / v.total_bytes) * 100)} sx={{ height: 7, borderRadius: 2 }} />
                 </div>
               ))}
               <dl className="kv-list kv-tight">
@@ -408,21 +406,21 @@ export function SystemPage() {
           ) : (
             <p className="loading-subtle">Loading…</p>
           )}
-        </section>
+        </Paper>
       </div>
 
-      <section className="panel">
+      <Paper component="section" variant="outlined" className="panel">
         <div className="log-toolbar">
           <h2 className="panel-title">Logs</h2>
-          <select value={logLevel} onChange={(e) => setLogLevel(e.target.value)}>
+          <SelectInput aria-label="Log filter" value={logLevel} onChange={(e) => setLogLevel(e.target.value)}>
             {LOG_LEVELS.map((l) => (
-              <option key={l} value={l}>
+              <MenuItem key={l} value={l}>
                 {l}+
-              </option>
+              </MenuItem>
             ))}
-          </select>
+          </SelectInput>
           <label className="field-inline">
-            <input type="checkbox" checked={logsLive} onChange={(e) => setLogsLive(e.target.checked)} />
+            <Input type="checkbox" checked={logsLive} onChange={(e) => setLogsLive(e.target.checked)} />
             auto-refresh
           </label>
         </div>
@@ -450,7 +448,7 @@ export function SystemPage() {
         <p className="field-hint">
           In-memory only (last {logs?.capacity ?? 1000} entries since startup). Use <code>docker logs</code> for full history.
         </p>
-      </section>
+      </Paper>
     </div>
   );
 }

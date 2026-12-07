@@ -1,3 +1,4 @@
+import { ActionButton, Input } from "../../components/ui";
 import { useState, type FormEvent } from "react";
 import { api } from "../../api/client";
 import { useAuth } from "../../components/AuthGate";
@@ -6,6 +7,7 @@ import { ConfirmDialog } from "../../components/Modal";
 import { CopyButton } from "../../components/CopyButton";
 import { useSettingsContext } from "./context";
 import { Section } from "./shared";
+import { TwoFactorSection } from "./TwoFactorSection";
 
 function FeedAccessSection() {
   const { settings, update } = useSettingsContext();
@@ -36,9 +38,9 @@ function FeedAccessSection() {
       <div className="token-row">
         <code className="token-value">{settings.feed_token}</code>
         <CopyButton text={settings.feed_token} label="Copy" small />
-        <button type="button" className="btn btn-danger-outline btn-small" onClick={() => setConfirmRegen(true)}>
+        <ActionButton type="button" className="btn btn-danger-outline btn-small" onClick={() => setConfirmRegen(true)}>
           Regenerate token
-        </button>
+        </ActionButton>
       </div>
 
       {confirmRegen && (
@@ -115,11 +117,11 @@ export function AccountPage() {
           <div className="form-row">
             <label className="field">
               <span className="field-label">Username</span>
-              <input autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} />
+              <Input autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} />
             </label>
             <label className="field">
               <span className="field-label">Current password</span>
-              <input
+              <Input
                 type="password"
                 autoComplete="current-password"
                 value={currentPw}
@@ -130,7 +132,7 @@ export function AccountPage() {
           <div className="form-row">
             <label className="field">
               <span className="field-label">New password</span>
-              <input
+              <Input
                 type="password"
                 autoComplete="new-password"
                 value={newPw}
@@ -140,7 +142,7 @@ export function AccountPage() {
             </label>
             <label className="field">
               <span className="field-label">Confirm new password</span>
-              <input
+              <Input
                 type="password"
                 autoComplete="new-password"
                 value={confirmPw}
@@ -149,12 +151,13 @@ export function AccountPage() {
             </label>
           </div>
           <div>
-            <button type="submit" className="btn" disabled={busy || !currentPw}>
+            <ActionButton type="submit" className="btn" disabled={busy || !currentPw}>
               {busy ? "Saving…" : "Update credentials"}
-            </button>
+            </ActionButton>
           </div>
         </form>
       </Section>
+      <TwoFactorSection />
       <FeedAccessSection />
     </>
   );

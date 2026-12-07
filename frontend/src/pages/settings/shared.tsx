@@ -1,5 +1,7 @@
+import { Paper, Alert, FormControlLabel, MenuItem, Switch, TextField as MuiTextField } from "@mui/material";
+import { ActionButton } from "../../components/ui";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { CheckIcon, XIcon } from "@phosphor-icons/react";
+import { CheckIcon } from "@phosphor-icons/react";
 import { api, type Settings, type TestResult } from "../../api/client";
 import { useToasts } from "../../components/Toasts";
 import { useSettingsContext } from "./context";
@@ -17,10 +19,19 @@ export const NUMBER_KEYS: (keyof Settings)[] = [
   "llm_context_budget_tokens",
   "llm_max_tokens",
   "llm_timeout_s",
+  "whole_episode_llm_timeout_s",
+  "whole_episode_llm_max_response_tokens",
+  "gemini_max_concurrent_requests",
+  "gemini_requests_per_minute",
+  "gemini_requests_per_day",
+  "gemini_tokens_per_minute",
+  "ad_verification_min_confidence",
+  "ad_verification_context_seconds",
   "poll_interval_minutes",
   "max_concurrent_episodes",
   "max_episode_retries",
   "keep_originals_days",
+  "delivery_grace_minutes",
   "min_confidence",
   "min_duration_s",
   "merge_gap_s",
@@ -47,7 +58,7 @@ export function toDraft(s: Settings, keys: readonly (keyof Settings)[]): Draft {
   for (const k of keys) {
     const v = s[k];
     if (typeof v === "boolean") d[k] = v;
-    else if (k === "transcription_extra_params") d[k] = JSON.stringify(v ?? {}, null, 2);
+    else if (k === "transcription_extra_params" || k === "llm_extra_params" || k === "whole_episode_llm_extra_params") d[k] = JSON.stringify(v ?? {}, null, 2);
     else d[k] = v == null ? "" : String(v);
   }
   return d;
@@ -65,7 +76,7 @@ export function buildChanged(
     if (cur === original[key]) continue;
     // Never send an unedited masked secret back.
     if (SECRET_KEYS.includes(key as keyof Settings) && cur === SECRET_MASK) continue;
-    if (key === "transcription_extra_params") {
+    if (key === "transcription_extra_params" || key === "llm_extra_params" || key === "whole_episode_llm_extra_params") {
       try {
         const parsed = JSON.parse((cur as string) || "{}");
         if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
@@ -120,7 +131,7 @@ export function useSettingsForm(keys: readonly (keyof Settings)[]) {
 
   const set = (key: string, value: string | boolean) => {
     setDraft((d) => ({ ...d, [key]: value }));
-    if (key === "transcription_extra_params") setJsonError(null);
+    if (key === "transcription_extra_params" || key === "llm_extra_params" || key === "whole_episode_llm_extra_params") setJsonError(null);
   };
 
   const save = async (e?: FormEvent) => {
@@ -158,21 +169,15 @@ export function useSettingsForm(keys: readonly (keyof Settings)[]) {
 
 export function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <section className="panel settings-section">
+    <Paper component="section" variant="outlined" className="panel settings-section">
       <h2 className="panel-title">{title}</h2>
       <div className="panel-body form-stack">{children}</div>
-    </section>
+    </Paper>
   );
 }
 
 export function testBadge(r?: TestResult) {
-  return (
-    r && (
-      <span className={`test-result ${r.ok ? "test-ok" : "test-fail"}`}>
-        {r.ok ? <CheckIcon size={14} weight="bold" /> : <XIcon size={14} weight="bold" />} {r.message}
-      </span>
-    )
-  );
+  return r && <Alert severity={r.ok ? "success" : "error"} sx={{ py: 0, flex: 1 }}>{r.message}</Alert>;
 }
 
 export function TextField({
@@ -194,19 +199,9 @@ export function TextField({
   placeholder?: string;
   hint?: string;
 }) {
-  return (
-    <label className="field">
-      <span className="field-label">{label}</span>
-      <input
-        type={type}
-        step={step}
-        placeholder={placeholder}
-        value={draft[k] as string}
-        onChange={(e) => set(k, e.target.value)}
-      />
-      {hint && <span className="field-hint">{hint}</span>}
-    </label>
-  );
+  return <MuiTextField label={label} type={type} placeholder={placeholder}
+    value={draft[k] as string} onChange={(e) => set(k, e.target.value)} helperText={hint}
+    slotProps={{ htmlInput: { step } }} />;
 }
 
 export function NumField(props: Omit<Parameters<typeof TextField>[0], "type"> & { step?: string }) {
@@ -228,19 +223,10 @@ export function SelectField({
   options: { value: string; label: string }[];
   hint?: string;
 }) {
-  return (
-    <label className="field">
-      <span className="field-label">{label}</span>
-      <select value={draft[k] as string} onChange={(e) => set(k, e.target.value)}>
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-      {hint && <span className="field-hint">{hint}</span>}
-    </label>
-  );
+  return <MuiTextField select label={label} value={draft[k] as string}
+    onChange={(e) => set(k, e.target.value)} helperText={hint}>
+    {options.map((o) => <MenuItem key={o.value} value={o.value}>{o.label}</MenuItem>)}
+  </MuiTextField>;
 }
 
 export function CheckField({
@@ -256,23 +242,19 @@ export function CheckField({
   label: string;
   hint?: string;
 }) {
-  return (
-    <div className="field">
-      <label className="field field-inline">
-        <input type="checkbox" checked={draft[k] as boolean} onChange={(e) => set(k, e.target.checked)} />
-        <span>{label}</span>
-      </label>
-      {hint && <span className="field-hint">{hint}</span>}
-    </div>
-  );
+  return <div className="field">
+    <FormControlLabel sx={{ ml: 0 }} label={label}
+      control={<Switch checked={draft[k] as boolean} onChange={(e) => set(k, e.target.checked)} />} />
+    {hint && <span className="field-hint">{hint}</span>}
+  </div>;
 }
 
 export function SaveBar({ saving, saved }: { saving: boolean; saved: boolean }) {
   return (
     <div className="save-bar">
-      <button type="submit" className="btn btn-primary" disabled={saving}>
+      <ActionButton type="submit" className="btn btn-primary" disabled={saving}>
         {saving ? "Saving…" : "Save settings"}
-      </button>
+      </ActionButton>
       {saved && (
         <span className="save-ok">
           <CheckIcon size={14} weight="bold" /> Saved

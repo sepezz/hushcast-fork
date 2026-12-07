@@ -27,6 +27,7 @@ class EpisodeContext:
     # populated as steps run
     original_path: Path | None = None
     duration_s: float | None = None
+    progress_job_id: int | None = None
 
     @property
     def processed_path(self) -> Path:

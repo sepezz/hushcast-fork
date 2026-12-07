@@ -5,6 +5,7 @@ from hushcast.detection.segments import (
     AdSegment,
     DetectionRejected,
     bridge_over_cues,
+    bridge_short_ad_gaps,
     check_removed_fraction,
     clamp,
     extend_to_edges,
@@ -193,3 +194,30 @@ class TestPostprocess:
             refine_gaps=[WordGap(61.0, 62.0)], refine_window_s=4, refine_min_gap_s=0.15,
         )
         assert out[0].end == 61.5
+
+
+class TestShortAdGaps:
+    def test_bridges_adjacent_ads_and_chains(self):
+        ads = [seg(20.5, 30), seg(0, 10), seg(10.5, 19)]
+        result = bridge_short_ad_gaps(ads, protected_ranges=[])
+        assert [(s.start, s.end) for s in result] == [(0, 30)]
+        assert ads[1].end == 10  # inputs are immutable
+
+    @pytest.mark.parametrize("protected", [[(10.2, 10.3)], [(9.9, 10.2)], [(10, 10.5)]])
+    def test_preserves_speech_or_not_an_ad_correction(self, protected):
+        result = bridge_short_ad_gaps([seg(0, 10), seg(10.5, 20)], protected_ranges=protected)
+        assert len(result) == 2
+
+    def test_boundary_speech_does_not_block_empty_gap(self):
+        result = bridge_short_ad_gaps([seg(0, 10), seg(10.5, 20)], protected_ranges=[(0, 10), (10.5, 20)])
+        assert [(s.start, s.end) for s in result] == [(0, 20)]
+
+    def test_keeps_long_gaps_and_episode_edges(self):
+        ads = [seg(0.344, 10), seg(14.632, 20)]
+        result = bridge_short_ad_gaps(ads, protected_ranges=[])
+        assert keep_ranges(result, 30) == [(0.0, 0.344), (10, 14.632), (20, 30)]
+
+    def test_gap_threshold_and_overlaps(self):
+        result = bridge_short_ad_gaps([seg(0, 10), seg(12, 20), seg(19, 21), seg(23.001, 30)], protected_ranges=[])
+        assert [(s.start, s.end) for s in result] == [(0, 21), (23.001, 30)]
+        assert bridge_short_ad_gaps([], protected_ranges=[]) == []

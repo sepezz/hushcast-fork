@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import settings_store
 from ..config import get_config
+from ..episode_exclusions import normalize_exclusions
 from ..models import Episode, Feed, Segment, utcnow
 from ..pipeline import scheduler, state
 from ..pipeline.worker import worker
@@ -43,12 +44,14 @@ def _poll_in_background(feed_id: int) -> None:
 class FeedCreate(BaseModel):
     url: str
     whitelisted: bool = False
+    excluded_title_phrases: str | None = None
     detection_hints: str | None = None
 
 
 class FeedPatch(BaseModel):
     enabled: bool | None = None
     whitelisted: bool | None = None
+    excluded_title_phrases: str | None = None
     detection_hints: str | None = None
     learned_hints: str | None = None  # accepting/editing/clearing distilled hints
 
@@ -62,6 +65,7 @@ class FeedOut(BaseModel):
     description: str
     enabled: bool
     whitelisted: bool
+    excluded_title_phrases: str | None
     detection_hints: str | None
     learned_hints: str | None
     hints_distilled_at: datetime | None
@@ -150,6 +154,7 @@ async def create_feed(body: FeedCreate, session: AsyncSession = Depends(get_sess
         author=parsed.author,
         link=parsed.link,
         whitelisted=body.whitelisted,
+        excluded_title_phrases=normalize_exclusions(body.excluded_title_phrases),
         detection_hints=body.detection_hints,
     )
     session.add(feed)
@@ -181,6 +186,8 @@ async def patch_feed(
     feed = await session.get(Feed, feed_id)
     if feed is None:
         raise HTTPException(404, "feed not found")
+    if "excluded_title_phrases" in body.model_fields_set:
+        feed.excluded_title_phrases = normalize_exclusions(body.excluded_title_phrases)
     if body.enabled is not None:
         feed.enabled = body.enabled
     if body.whitelisted is not None:
@@ -198,8 +205,8 @@ async def patch_feed(
 async def distill_hints(feed_id: int, session: AsyncSession = Depends(get_session)) -> dict:
     """Run the hint distiller over this feed's corrections. Returns a PROPOSAL.
     Nothing is saved until the user accepts via PATCH (feed) / settings PUT (global)."""
-    from ..detection.corrections import Correction, distill
-    from ..detection.llm import LLMClient
+    from ..detection.corrections import Correction, distill, distill_client
+    from ..detection.gemini_quota import QuotaDeferred
 
     feed = await session.get(Feed, feed_id)
     if feed is None:
@@ -231,13 +238,15 @@ async def distill_hints(feed_id: int, session: AsyncSession = Depends(get_sessio
     settings = await settings_store.get_all(session)
     try:
         feed_hints, global_hints = await distill(
-            LLMClient(settings),
+            distill_client(settings),
             podcast_title=feed.title,
             user_hints=feed.detection_hints,
             current_feed_hints=feed.learned_hints,
             current_global_hints=settings["global_learned_hints"] or None,
             corrections=corrections,
         )
+    except QuotaDeferred as exc:
+        raise HTTPException(429, f"Hint generation is waiting for AI quota until {exc.ready_at.isoformat()} ({exc.reason}). Try again then.") from exc
     except Exception as exc:
         raise HTTPException(502, f"distillation failed: {exc}") from exc
     return {

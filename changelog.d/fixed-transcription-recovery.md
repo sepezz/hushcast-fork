@@ -1,0 +1,1 @@
+- Recover missing transcription uploads automatically, retain uncertain audio as timed transcript entries, and avoid misleading failed-run counts in terminal error alerts.

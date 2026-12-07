@@ -1,3 +1,5 @@
+import { ActionButton, TextArea } from "../../components/ui";
+import { Alert } from "@mui/material";
 import { useState } from "react";
 import { api, type TestResult } from "../../api/client";
 import { CheckField, NumField, SaveBar, Section, TextField, testBadge, useSettingsForm } from "./shared";
@@ -54,7 +56,7 @@ export function TranscriptionPage() {
         </div>
         <label className="field">
           <span className="field-label">Extra params (JSON object)</span>
-          <textarea
+          <TextArea
             className="mono"
             rows={4}
             value={draft.transcription_extra_params as string}
@@ -65,11 +67,11 @@ export function TranscriptionPage() {
             size, or hotwords.
           </span>
         </label>
-        {jsonError && <div className="inline-error">{jsonError}</div>}
+        {jsonError && <Alert severity="error">{jsonError}</Alert>}
         <div className="test-row">
-          <button type="button" className="btn" disabled={testing} onClick={() => void runTest()}>
+          <ActionButton type="button" className="btn" disabled={testing} onClick={() => void runTest()}>
             {testing ? "Testing…" : "Test connection"}
-          </button>
+          </ActionButton>
           {testBadge(testResult)}
         </div>
       </Section>

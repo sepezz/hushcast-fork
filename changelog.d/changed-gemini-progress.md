@@ -1,0 +1,1 @@
+- Show Gemini request progress in an expandable ad detection section that remains available after processing finishes.

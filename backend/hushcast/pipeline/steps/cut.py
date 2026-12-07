@@ -7,10 +7,11 @@ from sqlalchemy import select
 
 from ...audio import ffmpeg
 from ...db import session_factory
-from ...detection.segments import AdSegment, keep_ranges
+from ...detection.segments import AdSegment, bridge_short_ad_gaps, keep_ranges
 from ...models import Segment
 from ..context import EpisodeContext
 from .download import find_existing
+from .transcribe import load_transcript
 
 
 async def run(ctx: EpisodeContext) -> None:
@@ -26,12 +27,12 @@ async def run(ctx: EpisodeContext) -> None:
     async with session_factory()() as session:
         rows = (
             await session.execute(
-                select(Segment).where(Segment.episode_id == ctx.episode_id, Segment.kept.is_(False))
+                select(Segment).where(Segment.episode_id == ctx.episode_id)
             )
         ).scalars().all()
     segments = [
         AdSegment(start=r.start_s, end=r.end_s, category=r.category, confidence=r.confidence)
-        for r in rows
+        for r in rows if not r.kept
     ]
 
     # Probe the actual file. Transcript duration ends at the last spoken word,
@@ -43,11 +44,24 @@ async def run(ctx: EpisodeContext) -> None:
         ctx.log.append("no ad segments to cut, copying through")
         await ffmpeg.copy_to_mp3(ctx.original_path, ctx.processed_path, mp3_quality=mp3_quality)
     else:
-        ranges = keep_ranges(segments, duration)
+        transcript = load_transcript(ctx)
+        if transcript is not None:
+            protected = [(line.start, line.end) for line in transcript.segments if line.text.strip()]
+            protected.extend((row.start_s, row.end_s) for row in rows if row.kept)
+            before_ranges = keep_ranges(segments, duration)
+            segments = bridge_short_ad_gaps(segments, protected_ranges=protected)
+            ranges = keep_ranges(segments, duration)
+            bridged = sum(end - start for start, end in before_ranges) - sum(end - start for start, end in ranges)
+            ctx.metrics["ad_gap_seconds_bridged"] = round(bridged, 3)
+            if bridged > 0:
+                ctx.log.append(f"bridged {bridged:.3f}s of short gaps between ads (maximum gap 2s)")
+        else:
+            ctx.log.append("gap bridging skipped: transcript unavailable")
+            ranges = keep_ranges(segments, duration)
         ctx.log.append(
             f"cutting {len(segments)} segment(s), keeping {len(ranges)} range(s) "
             f"of {duration:.0f}s total"
         )
         await ffmpeg.cut(ctx.original_path, ctx.processed_path, ranges, mp3_quality=mp3_quality)
     ctx.metrics["cut_seconds"] = round(time.monotonic() - started, 1)
-    ctx.metrics["ad_seconds_removed"] = round(sum(s.duration for s in segments), 1)
+    ctx.metrics["ad_seconds_removed"] = round(duration - sum(end - start for start, end in keep_ranges(segments, duration)), 1)

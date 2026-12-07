@@ -1,0 +1,1 @@
+- Queue whole-episode detections when local Gemini limits are reached, then resume automatically without rerunning transcription or publishing unreviewed audio.

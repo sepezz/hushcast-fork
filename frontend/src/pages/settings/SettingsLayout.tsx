@@ -1,5 +1,6 @@
+import { Alert, Skeleton, Tabs, Tab } from "@mui/material";
 import { useState } from "react";
-import { NavLink, Navigate, Route, Routes } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { api, type Settings } from "../../api/client";
 import { useAsyncData } from "../../hooks";
 import { SettingsProvider } from "./context";
@@ -20,29 +21,25 @@ const TABS = [
 ];
 
 export function SettingsLayout() {
+  const location = useLocation();
+  const selectedTab = TABS.find((tab) => location.pathname === `/settings/${tab.to}`)?.to ?? "general";
   const { data: settings, error, loading } = useAsyncData<Settings>(() => api.getSettings(), []);
   const [current, setCurrent] = useState<Settings | null>(null);
   const active = current ?? settings;
 
-  if (error && !active) return <div className="page"><div className="inline-error">{error}</div></div>;
-  if (loading || !active) return <div className="page loading">Loading settings…</div>;
+  if (error && !active) return <div className="page"><Alert severity="error">{error}</Alert></div>;
+  if (loading || !active) return <div className="page"><Skeleton width={160} height={48} /><Skeleton height={300} variant="rounded" /></div>;
 
   return (
     <div className="page">
       <div className="page-header">
         <h1>Settings</h1>
       </div>
-      <nav className="settings-tabs">
-        {TABS.map((t) => (
-          <NavLink
-            key={t.to}
-            to={`/settings/${t.to}`}
-            className={({ isActive }) => `settings-tab${isActive ? " active" : ""}`}
-          >
-            {t.label}
-          </NavLink>
-        ))}
-      </nav>
+      <Tabs value={selectedTab} variant="scrollable" scrollButtons="auto" allowScrollButtonsMobile
+        aria-label="Settings sections" sx={{ mb: 3, borderBottom: 1, borderColor: "divider" }}>
+        {TABS.map((tab) => <Tab key={tab.to} value={tab.to} label={tab.label}
+          component={Link} to={`/settings/${tab.to}`} />)}
+      </Tabs>
       <SettingsProvider value={{ settings: active, update: setCurrent }}>
         <Routes>
           <Route index element={<Navigate to="/settings/general" replace />} />

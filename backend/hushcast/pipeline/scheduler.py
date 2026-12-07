@@ -8,11 +8,20 @@ from pathlib import Path
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import select
 
-from .. import settings_store
+from .. import delivery, settings_store
 from ..config import get_config
 from ..db import session_factory
+from ..delivery import delivery_sweep
+from ..episode_exclusions import matching_exclusion
 from ..models import Episode, Feed
-from ..notifications import NotificationEvent, notify
+from ..notification_outbox import (
+    check_system_warnings,
+    dispatch_due,
+    observe,
+    probe_whisper_outage,
+    resolve,
+    safe_text,
+)
 from ..rss import fetch as rss_fetch
 from . import state
 from .worker import worker
@@ -23,6 +32,11 @@ scheduler = AsyncIOScheduler()
 
 POLL_JOB_ID = "poll_feeds"
 CLEANUP_JOB_ID = "cleanup"
+DELIVERY_CLEANUP_JOB_ID = "delivery_cleanup"
+QUOTA_WAKE_JOB_ID = "gemini_quota_wake"
+NOTIFICATION_JOB_ID = "notification_outbox"
+WHISPER_PROBE_JOB_ID = "whisper_outage_probe"
+SYSTEM_WARNING_JOB_ID = "system_warnings"
 
 # Consecutive poll failures before we notify. A feed self-heals from one-off
 # blips via the next poll, this is for "the source has been broken for hours".
@@ -48,6 +62,20 @@ async def start() -> None:
         replace_existing=True,
     )
     scheduler.add_job(cleanup, "interval", hours=24, id=CLEANUP_JOB_ID, replace_existing=True)
+    scheduler.add_job(
+        delivery_sweep, "interval", minutes=5,
+        id=DELIVERY_CLEANUP_JOB_ID, replace_existing=True,
+    )
+    scheduler.add_job(
+        worker.wake_quota_waiters, "interval", minutes=1,
+        id=QUOTA_WAKE_JOB_ID, replace_existing=True,
+    )
+    scheduler.add_job(dispatch_due, "interval", minutes=1, id=NOTIFICATION_JOB_ID,
+                      next_run_time=datetime.now(UTC) + timedelta(seconds=15), replace_existing=True)
+    scheduler.add_job(probe_whisper_outage, "interval", minutes=5, id=WHISPER_PROBE_JOB_ID,
+                      replace_existing=True)
+    scheduler.add_job(check_system_warnings, "interval", hours=1, id=SYSTEM_WARNING_JOB_ID,
+                      replace_existing=True)
     scheduler.start()
 
 
@@ -91,7 +119,7 @@ async def upsert_new_episodes(session, feed: Feed, parsed) -> list[int]:
     new_eps = [e for e in parsed.episodes if e.guid not in known_guids]
     to_queue_ids: list[int] = []
     for pe in new_eps:
-        if initial_sync:
+        if matching_exclusion(pe.title, feed.excluded_title_phrases) or initial_sync:
             # pre-existing episodes are never auto-processed, queue them manually
             status = state.SKIPPED
         else:
@@ -139,15 +167,15 @@ async def poll_feed(feed_id: int) -> None:
                 feed.consecutive_poll_failures += 1
                 title = feed.title or feed.source_url
                 fail_count = feed.consecutive_poll_failures
-                await session.commit()
-                if fail_count == FEED_POLL_FAIL_THRESHOLD:
+                if fail_count >= FEED_POLL_FAIL_THRESHOLD:
                     settings = await settings_store.get_all(session)
-                    notify(
-                        NotificationEvent.FEED_POLL_FAILING,
-                        "hushcast: feed polling is failing",
-                        f'"{title}" has failed to poll {fail_count} times in a row: {str(exc)[:500]}',
-                        settings,
+                    await observe(
+                        session, kind="feed_failure", key=f"feed:{feed_id}",
+                        reason="rss_fetch_failed", subject=f"[Hushcast] Feed failing: {safe_text(title)}",
+                        body=f"Podcast: {safe_text(title)}. Poll failures: {fail_count}. Hushcast will retry automatically.",
+                        settings=settings,
                     )
+                await session.commit()
         raise
 
     async with factory() as session:
@@ -157,6 +185,10 @@ async def poll_feed(feed_id: int) -> None:
         feed.last_polled_at = datetime.now(UTC)
         feed.poll_error = None
         feed.consecutive_poll_failures = 0
+        settings = await settings_store.get_all(session)
+        await resolve(session, key=f"feed:{feed_id}",
+                      subject=f"[Hushcast] Feed recovered: {safe_text(feed.title)}",
+                      body=f"Podcast: {safe_text(feed.title)}. Feed polling succeeded.", settings=settings)
         if parsed.not_modified:
             await session.commit()
             return
@@ -188,18 +220,69 @@ async def requeue_failed() -> None:
                 )
             )
         ).scalars().all()
+        eligible = []
         for ep in rows:
+            feed = await session.get(Feed, ep.feed_id)
+            if feed and matching_exclusion(ep.title, feed.excluded_title_phrases):
+                continue
+            eligible.append(ep)
             ep.status = state.QUEUED
         await session.commit()
-    for ep in rows:
+    for ep in eligible:
         worker.enqueue(ep.id)
-    if rows:
-        log.info("auto-requeued %d failed episode(s)", len(rows))
+    if eligible:
+        log.info("auto-requeued %d failed episode(s)", len(eligible))
 
 
-async def cleanup() -> None:
+async def _expire_retained_episode(episode_id: int, expected_processed_at: datetime | None,
+                                   settings: dict, now: datetime) -> bool:
+    """Unpublish before deleting retained files, with a retry on a later sweep."""
+    async with delivery.episode_lock(episode_id):
+        if delivery.active_transfers(episode_id):
+            return False
+        async with session_factory()() as session:
+            ep = await session.get(Episode, episode_id)
+            if ep is None or ep.status not in (state.PROCESSED, state.EXPIRED):
+                return False
+            if ep.status == state.PROCESSED and _aware(ep.processed_at) != expected_processed_at:
+                return False
+            try:
+                paths = delivery._purge_paths(ep)
+            except ValueError:
+                log.exception("retention rejected episode %d paths", episode_id)
+                await observe(session, kind="delivery_cleanup_failed", key=f"cleanup:{episode_id}",
+                              reason="invalid_path", open_after=3,
+                              subject="[Hushcast] Cleanup requires attention",
+                              body=f"Episode ID: {episode_id}. Stored retention path is invalid. Manual attention required.",
+                              settings=settings)
+                await session.commit()
+                return False
+            if ep.status == state.PROCESSED:
+                state.validate_transition(ep.status, state.EXPIRED)
+                ep.status = state.EXPIRED
+                await session.commit()
+            if not delivery._unlink_all(paths):
+                await observe(session, kind="delivery_cleanup_failed", key=f"cleanup:{episode_id}",
+                              reason="file_deletion_failed", open_after=3,
+                              subject="[Hushcast] Cleanup requires attention",
+                              body=f"Episode ID: {episode_id}. Repeated retention cleanup errors require attention.",
+                              settings=settings)
+                await session.commit()
+                return False
+            ep.processed_path = None
+            ep.original_path = None
+            await resolve(session, key=f"cleanup:{episode_id}",
+                          subject="[Hushcast] Cleanup recovered",
+                          body=f"Episode ID: {episode_id}. Retention cleanup completed.", settings=settings)
+            await session.commit()
+            log.info("retention expired episode %d", episode_id)
+            return True
+
+
+async def cleanup(now: datetime | None = None) -> None:
     config = get_config()
     factory = session_factory()
+    now = now or datetime.now(UTC)
     async with factory() as session:
         settings = await settings_store.get_all(session)
 
@@ -207,9 +290,10 @@ async def cleanup() -> None:
     max_kept = int(settings["max_kept_episodes"])
     max_days = int(settings["max_kept_days"])
     if max_kept > 0 or max_days > 0:
-        age_cutoff = datetime.now(UTC) - timedelta(days=max_days) if max_days > 0 else None
+        age_cutoff = now - timedelta(days=max_days) if max_days > 0 else None
         async with factory() as session:
             feed_ids = (await session.execute(select(Feed.id))).scalars().all()
+            candidates: list[tuple[int, datetime | None]] = []
             for feed_id in feed_ids:
                 processed = (
                     await session.execute(
@@ -224,11 +308,22 @@ async def cleanup() -> None:
                     over_age = age_cutoff is not None and processed_at is not None and processed_at < age_cutoff
                     if not over_count and not over_age:
                         continue
-                    ep.status = state.EXPIRED
-                    if ep.processed_path:
-                        Path(ep.processed_path).unlink(missing_ok=True)
-                        ep.processed_path = None
-            await session.commit()
+                    candidates.append((ep.id, processed_at))
+            # A prior sweep may have committed EXPIRED before a deletion failed.
+            # Retry those files only after the configured age has elapsed.
+            if age_cutoff is not None:
+                expired = (
+                    await session.execute(select(Episode).where(
+                        Episode.status == state.EXPIRED,
+                        Episode.processed_at < age_cutoff,
+                    ))
+                ).scalars().all()
+                candidates.extend((ep.id, _aware(ep.processed_at)) for ep in expired)
+        for episode_id, processed_at in candidates:
+            try:
+                await _expire_retained_episode(episode_id, processed_at, settings, now)
+            except Exception:
+                log.exception("retention cleanup failed for episode %d", episode_id)
 
     # age out kept originals. Scoped to episodes done with the pipeline (won't
     # be auto-retried or manually retried into needing the file again) - a
@@ -259,7 +354,7 @@ async def cleanup() -> None:
         live_ids = {
             str(i) for (i,) in (
                 await session.execute(
-                    select(Episode.id).where(Episode.status.notin_({state.EXPIRED}))
+                    select(Episode.id)
                 )
             ).all()
         }

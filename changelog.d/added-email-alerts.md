@@ -1,0 +1,1 @@
+- Add persistent operational alerts with SMTP email, delivery retries, and recovery notices while keeping existing Apprise destinations.

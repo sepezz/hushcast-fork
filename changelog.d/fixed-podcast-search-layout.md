@@ -1,0 +1,1 @@
+- Fixed overlapping podcast search results and improved readability on small screens.

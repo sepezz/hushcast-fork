@@ -1,3 +1,4 @@
+import { ActionButton } from "./ui";
 import { MonitorIcon, MoonIcon, SunIcon } from "@phosphor-icons/react";
 import { setThemePreference, useThemePreference, type ThemePreference } from "../theme";
 
@@ -15,7 +16,7 @@ export function ThemeToggle() {
   const next = CYCLE[(CYCLE.indexOf(preference) + 1) % CYCLE.length];
   const { label, Icon } = META[preference];
   return (
-    <button
+    <ActionButton
       type="button"
       className="icon-btn theme-btn"
       title={`Theme: ${label}. Switch to ${META[next].label.toLowerCase()}`}
@@ -23,6 +24,6 @@ export function ThemeToggle() {
       onClick={() => setThemePreference(next)}
     >
       <Icon size={15} weight="duotone" />
-    </button>
+    </ActionButton>
   );
 }

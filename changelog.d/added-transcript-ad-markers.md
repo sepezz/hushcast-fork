@@ -1,0 +1,1 @@
+- Click the red markers beside an episode transcript to jump directly to flagged ad blocks.

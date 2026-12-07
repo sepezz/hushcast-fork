@@ -1,0 +1,1 @@
+- Keep System usage metrics and long provider names readable on phones without clipping columns.

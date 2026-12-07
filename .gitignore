@@ -11,7 +11,11 @@ frontend/dist/
 # app data
 config/
 data/
+secrets/
+backups/
 .env
+.env.*
+!.env.example
 
 # per-machine Claude Code notes
 CLAUDE.local.md

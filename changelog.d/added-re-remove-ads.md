@@ -1,0 +1,1 @@
+- Rebuild an episode's audio from current ad selections using Reprocess → Re-remove ads, preserving the transcript and manual corrections. Source audio is downloaded again if needed and cleaned up according to Keep originals.

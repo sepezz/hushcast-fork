@@ -138,6 +138,12 @@ class OpenAICompatTranscriber(TranscriptionProvider):
             data[k] = v if isinstance(v, list) else str(v)
 
         mime = MIME_BY_EXT.get(audio_path.suffix.lower(), "application/octet-stream")
+        from .durable_jobs import transcribe_job
+
+        payload = await transcribe_job(self, audio_path, data, mime)
+        if payload is not None:
+            self.last_raw_payload = payload
+            return self._normalize(payload)
         log.info(
             "transcribe: uploading %s (%.1f MB) model=%s params=%s",
             audio_path.name,

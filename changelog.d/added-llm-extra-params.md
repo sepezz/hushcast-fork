@@ -1,0 +1,1 @@
+- Configure extra chat completion parameters for OpenAI-compatible LLM providers in Ad detection settings.

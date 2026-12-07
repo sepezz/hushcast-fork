@@ -2,12 +2,15 @@ services:
   hushcast:
     build: .
     image: hushcast:latest
+    pull_policy: build
     container_name: hushcast
     ports:
       - "4874:4874"
     environment:
       # Podcast clients will download feed + audio from this base URL.
-      - HUSHCAST_PUBLIC_URL=https://hushcast.example.com
+      - HUSHCAST_PUBLIC_URL=${HUSHCAST_PUBLIC_URL:-http://localhost:4874}
+      - HUSHCAST_ALLOWED_ORIGIN=${HUSHCAST_ALLOWED_ORIGIN:-http://localhost:4874}
+      - HUSHCAST_SECURE_COOKIES=${HUSHCAST_SECURE_COOKIES:-false}
       # Log level is set in the UI (System page). Uncomment only to force a
       # level for debugging; it locks the UI control while set.
       #- HUSHCAST_LOG_LEVEL=DEBUG

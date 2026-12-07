@@ -1,0 +1,1 @@
+- Record privacy-limited processed-audio transfer observations so podcast client download behavior can be measured before introducing any automatic cleanup.

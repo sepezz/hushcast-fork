@@ -1,3 +1,5 @@
+import { ActionButton } from "./ui";
+import { Alert } from "@mui/material";
 import {
   createContext,
   useCallback,
@@ -57,10 +59,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
       <div className="auth-screen">
         <div className="auth-card panel">
           <div className="panel-body form-stack">
-            <div className="inline-error">{probeError}</div>
-            <button className="btn" onClick={() => void probe()}>
+            <Alert severity="error">{probeError}</Alert>
+            <ActionButton className="btn" onClick={() => void probe()}>
               Retry
-            </button>
+            </ActionButton>
           </div>
         </div>
       </div>

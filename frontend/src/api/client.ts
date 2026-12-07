@@ -4,6 +4,7 @@ export type EpisodeStatus =
   | "discovered"
   | "skipped"
   | "queued"
+  | "waiting_quota"
   | "downloading"
   | "transcribing"
   | "detecting"
@@ -16,6 +17,7 @@ export const ALL_STATUSES: EpisodeStatus[] = [
   "discovered",
   "skipped",
   "queued",
+  "waiting_quota",
   "downloading",
   "transcribing",
   "detecting",
@@ -42,6 +44,7 @@ export interface FeedOut {
   description: string | null;
   enabled: boolean;
   whitelisted: boolean;
+  excluded_title_phrases: string | null;
   detection_hints: string | null;
   learned_hints: string | null;
   hints_distilled_at: string | null;
@@ -69,6 +72,7 @@ export interface EpisodeOut {
   title: string;
   published_at: string | null;
   status: EpisodeStatus;
+  excluded_by: string | null;
   status_detail: string | null;
   retry_count: number;
   duration_s: number | null;
@@ -171,6 +175,18 @@ export interface SystemStatus {
   alert_count: number;
 }
 
+export interface GeminiQuotaStatus {
+  enabled: boolean;
+  minute_used: number;
+  minute_limit: number;
+  day_used: number;
+  day_limit: number;
+  next_daily_reset: string;
+  next_request_at: string | null;
+  waiting_reason: string | null;
+  waiting_episodes: number;
+}
+
 export type AuthMode = "disabled" | "setup" | "login";
 
 export interface AuthStatus {
@@ -178,6 +194,11 @@ export interface AuthStatus {
   authenticated: boolean;
   username: string | null;
 }
+
+export type LoginResult = AuthStatus | { two_factor_required: true };
+export interface TwoFactorStatus { enabled: boolean; recovery_codes_remaining: number }
+export interface TwoFactorSetup { provisioning_uri: string; manual_key: string }
+export interface RecoveryCodes { recovery_codes: string[] }
 
 /** Fired when any API call (outside /api/auth) gets a 401: session expired. */
 export const UNAUTHENTICATED_EVENT = "hushcast:unauthenticated";
@@ -279,6 +300,22 @@ export interface Settings {
   llm_context_budget_tokens: number;
   llm_max_tokens: number;
   llm_timeout_s: number;
+  llm_extra_params: Record<string, unknown>;
+  ad_detection_mode: "legacy" | "whole_episode";
+  whole_episode_llm_base_url: string;
+  whole_episode_llm_model: string;
+  whole_episode_llm_extra_params: Record<string, unknown>;
+  whole_episode_llm_timeout_s: number;
+  whole_episode_llm_max_response_tokens: number;
+  whole_episode_llm_api_key_file: string;
+  gemini_quota_enabled: boolean;
+  gemini_max_concurrent_requests: number;
+  gemini_requests_per_minute: number;
+  gemini_requests_per_day: number;
+  gemini_tokens_per_minute: number;
+  ad_verification_enabled: boolean;
+  ad_verification_min_confidence: number;
+  ad_verification_context_seconds: number;
   detection_prompt: string;
   global_learned_hints: string;
   poll_interval_minutes: number;
@@ -286,6 +323,8 @@ export interface Settings {
   max_episode_retries: number;
   keep_originals: boolean;
   keep_originals_days: number;
+  delete_after_delivery: boolean;
+  delivery_grace_minutes: number;
   min_confidence: number;
   min_duration_s: number;
   merge_gap_s: number;
@@ -308,6 +347,15 @@ export interface Settings {
   feed_token: string;
   notification_urls: string[];
   notification_events: { episode_retries_exhausted: boolean; feed_poll_failing: boolean };
+  email_notifications_enabled: boolean;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_security: "starttls" | "tls" | "none";
+  smtp_username: string;
+  smtp_from_address: string;
+  smtp_to_address: string;
+  smtp_password_configured: boolean;
+  email_alert_events: Record<string, boolean>;
 }
 
 export interface LlmCallSummary {
@@ -315,6 +363,7 @@ export interface LlmCallSummary {
   created_at: string;
   url: string;
   model: string;
+  phase: string;
   provider: string | null;
   status_code: number | null;
   finish_reason: string | null;
@@ -328,6 +377,7 @@ export interface LlmCallSummary {
 }
 
 export interface LlmCallDetail extends Omit<LlmCallSummary, "request_chars" | "response_chars" | "event_count"> {
+  candidate_range: string | null;
   messages: { role: string; content: string }[];
   params: Record<string, unknown> | null;
   response: string;
@@ -361,6 +411,7 @@ export interface SearchResult {
 }
 
 export interface FeedPatch {
+  excluded_title_phrases?: string | null;
   enabled?: boolean;
   whitelisted?: boolean;
   detection_hints?: string | null;
@@ -412,7 +463,14 @@ const post = <T>(path: string, body?: unknown) =>
 export const api = {
   authStatus: () => get<AuthStatus>("/api/auth/status"),
   authSetup: (body: { username: string; password: string }) => post<AuthStatus>("/api/auth/setup", body),
-  authLogin: (body: { username: string; password: string }) => post<AuthStatus>("/api/auth/login", body),
+  authLogin: (body: { username: string; password: string }) => post<LoginResult>("/api/auth/login", body),
+  authVerify2fa: (code: string) => post<AuthStatus>("/api/auth/2fa/verify", { code }),
+  auth2faStatus: () => get<TwoFactorStatus>("/api/auth/2fa/status"),
+  auth2faSetup: (current_password: string, code?: string) => post<TwoFactorSetup>("/api/auth/2fa/setup", { current_password, code }),
+  auth2faCancel: () => post<{ ok: boolean }>("/api/auth/2fa/cancel"),
+  auth2faConfirm: (code: string) => post<RecoveryCodes>("/api/auth/2fa/confirm", { code }),
+  auth2faRegenerate: (current_password: string, code: string) => post<RecoveryCodes>("/api/auth/2fa/recovery-codes", { current_password, code }),
+  auth2faDisable: (current_password: string, code: string) => post<{ ok: boolean }>("/api/auth/2fa/disable", { current_password, code }),
   authLogout: () => post<{ ok: boolean }>("/api/auth/logout"),
   authChange: (body: { current_password: string; username?: string; new_password?: string }) =>
     post<AuthStatus>("/api/auth/change", body),
@@ -463,8 +521,10 @@ export const api = {
     post<TestResult>("/api/settings/test/llm", overrides ?? {}),
   testNotifications: (overrides?: Partial<Settings>) =>
     post<TestResult>("/api/settings/test/notifications", overrides ?? {}),
+  testEmail: () => post<TestResult>("/api/settings/test-email", {}),
   regenerateToken: () => post<{ feed_token: string }>("/api/settings/regenerate-token"),
   systemStatus: () => get<SystemStatus>("/api/system/status"),
+  geminiQuotaStatus: () => get<GeminiQuotaStatus>("/api/system/gemini-quota"),
   systemInfo: () => get<SystemInfo>("/api/system/info"),
   systemStorage: () => get<SystemStorage>("/api/system/storage"),
   systemAlerts: () => get<SystemAlert[]>("/api/system/alerts"),

@@ -1,3 +1,5 @@
+import { Alert } from "@mui/material";
+import { ActionButton } from "./ui";
 import { useEffect, useState } from "react";
 import { XIcon } from "@phosphor-icons/react";
 import { useSystemStatus } from "./SystemStatusContext";
@@ -26,20 +28,20 @@ export function UpdateBanner() {
   if (!mismatch || mismatchPolls < 2 || serverVersion === dismissedVersion) return null;
 
   return (
-    <div className="update-banner">
+    <Alert severity="info" className="update-banner">
       <span>
         Hushcast was updated to v{serverVersion} (this page is running v{__APP_VERSION__}).
       </span>
-      <button className="btn btn-small" onClick={() => window.location.reload()}>
+      <ActionButton className="btn btn-small" onClick={() => window.location.reload()}>
         Refresh
-      </button>
-      <button
+      </ActionButton>
+      <ActionButton
         className="update-banner-close"
         aria-label="Dismiss"
         onClick={() => setDismissedVersion(serverVersion)}
       >
         <XIcon size={14} weight="bold" />
-      </button>
-    </div>
+      </ActionButton>
+    </Alert>
   );
 }

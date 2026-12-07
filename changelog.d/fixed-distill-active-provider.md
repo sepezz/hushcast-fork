@@ -1,0 +1,1 @@
+- Distill hints now uses the active ad detector's AI provider and respects Gemini quota limits, instead of trying to reach an unused local AI service. Accepted learned hints are included in whole-episode detection.

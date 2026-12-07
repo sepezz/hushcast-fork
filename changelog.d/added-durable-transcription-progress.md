@@ -1,0 +1,1 @@
+- Local Whisper transcription uses saved jobs that survive restarts and connection losses. Episode progress shows the current speech-processing stage and percentage, without abandoning long episodes after a fixed timeout. Reported transcription failures retain their error and trigger the existing email alerts.

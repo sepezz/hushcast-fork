@@ -1,0 +1,1 @@
+- Remove adjacent adverts as one continuous break when gaps are at most two seconds and contain no transcript speech or content marked as not an ad.
