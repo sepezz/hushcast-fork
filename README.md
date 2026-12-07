@@ -127,7 +127,7 @@ uv run alembic upgrade head        # or just restart the app
 
 ## Upstream
 
-This fork is based on [msitt/hushcast](https://github.com/msitt/hushcast).
+This fork is based on [msitt/hushcast](https://github.com/msitt/hushcast). The [public mirror](https://github.com/sepezz/hushcast-fork) is updated from checked source after CI passes.
 
 ## License
 
